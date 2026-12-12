@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ..candidate import CandidateProfile
 from ..models import CVProfile, EmailDraft, JobPosting
@@ -276,10 +276,20 @@ class ApplicationRepository:
         self, dedup_key: str, cv_profile_id: int | None
     ) -> Optional[ApplicationRow]:
         return self.session.exec(
-            select(ApplicationRow).where(
+            # Legacy rows with a NULL CV can share a key. Prefer a live
+            # application, then the newest record within each group.
+            select(ApplicationRow)
+            .where(
                 ApplicationRow.job_dedup_key == dedup_key,
                 ApplicationRow.cv_profile_id == cv_profile_id,
             )
+            .order_by(
+                col(ApplicationRow.status).in_(
+                    [ApplicationStatus.REJECTED, ApplicationStatus.WITHDRAWN]
+                ),
+                col(ApplicationRow.id).desc(),
+            )
+            .limit(1)
         ).first()
 
     def create(
