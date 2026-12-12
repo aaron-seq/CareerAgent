@@ -1,5 +1,9 @@
 # Project status and continuation
 
+[Repeat applications](https://github.com/aaron-seq/CareerAgent/issues/70)
+now return the existing application ID and status for the same job and CV.
+The lookup prefers active records in older databases without rewriting history.
+
 Checkpoint: 2026-11-02 (Asia/Kolkata). Cleanup
 [#95](https://github.com/aaron-seq/CareerAgent/issues/95) was delivered from
 `codex/95-maintenance-cleanup`, based on main

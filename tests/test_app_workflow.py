@@ -503,3 +503,20 @@ def test_smartrecruiters_import_can_continue_a_partial_board(
         "smartrecruiters", "SyntheticBoard", "", offset=100, max_jobs=3
     )
     assert any("resume at offset 103" in warning.value for warning in app.warning)
+
+
+def test_pipeline_repeat_add_shows_closed_application(temp_db, tmp_path):
+    job_id = facade.persist_manual_job(JobPosting(title="Engineer", company="Acme"))
+    app_id = facade.add_to_pipeline(job_id)["application_id"]
+    assert facade.advance_application(app_id, "withdrawn")["ok"]
+    app = _app(tmp_path, "pipeline")
+    _button(app, "Add to pipeline").click().run()
+    assert not app.exception
+    assert any(
+        f"#{app_id}" in notice.value and "withdrawn" in notice.value
+        for notice in app.warning
+    )
+    app.run()
+    assert not app.exception
+    assert len(facade.pipeline_board()["withdrawn"]) == 1
+    assert not facade.pipeline_board()["saved"]
