@@ -7,8 +7,9 @@ Handles JSON parsing, retries, and streaming
 import json
 import logging
 import os
+import re
 import time
-from typing import Any, Dict, Optional, Type
+from typing import Any, Dict, Mapping, Optional, Type
 
 import requests
 from pydantic import BaseModel
@@ -201,6 +202,38 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 # cloud path. Re-check this list before assuming a failure is a bug.
 GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
 
+# The free tier's token window is one minute, so a longer wait means another
+# quota (per day) ran out, and nobody should watch a spinner for that.
+MAX_RATE_LIMIT_WAIT = 60.0
+_DURATION = re.compile(r"(?:([0-9.]+)h)?(?:([0-9.]+)m)?(?:([0-9.]+)s)?(?:([0-9.]+)ms)?")
+# /models also lists speech and classifier models that cannot chat.
+_NON_CHAT_MODELS = ("whisper", "prompt-guard", "tts", "embed")
+_MAX_LISTED_MODELS = 15
+
+
+def _parse_duration(value: str) -> Optional[float]:
+    """Seconds in ``20.865s``, ``1m2.5s``, ``450ms`` or plain ``12``, else None."""
+    value = value.strip()
+    match = _DURATION.fullmatch(
+        value if value.endswith(("h", "m", "s")) else f"{value}s"
+    )
+    if match is None or not any(match.groups()):
+        return None
+    try:
+        hours, minutes, seconds, millis = (float(part or 0) for part in match.groups())
+    except ValueError:  # "1.2.3s"
+        return None
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000
+
+
+def _rate_limit_wait(headers: Mapping[str, str]) -> Optional[float]:
+    """Seconds until a 429 clears, or None when unknown or too long to wait."""
+    for name in ("retry-after", "x-ratelimit-reset-tokens"):
+        delay = _parse_duration(headers.get(name) or "")
+        if delay is not None:
+            return delay if delay <= MAX_RATE_LIMIT_WAIT else None
+    return None
+
 
 class CloudLLMClient(LocalLLMClient):
     """OpenAI-compatible cloud client (Groq free tier by default).
@@ -255,6 +288,37 @@ class CloudLLMClient(LocalLLMClient):
         """List models the key has access to"""
         return self._fetch_models() or []
 
+    def _available_models_hint(self) -> str:
+        """Name the models to pick from, or "" when they cannot be fetched."""
+        models = sorted(
+            model
+            for model in self.list_models()
+            if isinstance(model, str)
+            and not any(kind in model.lower() for kind in _NON_CHAT_MODELS)
+        )
+        if not models:
+            return ""
+        hint = ", ".join(models[:_MAX_LISTED_MODELS])
+        if len(models) > _MAX_LISTED_MODELS:
+            hint += f" and {len(models) - _MAX_LISTED_MODELS} more"
+        return f" Currently available: {hint}."
+
+    def _post_chat(
+        self, prompt: str, temperature: float, max_tokens: int
+    ) -> requests.Response:
+        return requests.post(
+            f"{self.base_url}/chat/completions",
+            json={
+                "model": self.model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "response_format": {"type": "json_object"},
+            },
+            headers=self._headers,
+            timeout=self.timeout,
+        )
+
     def generate_text(
         self, prompt: str, temperature: float = 0.7, max_tokens: int = 2000
     ) -> str:
@@ -263,20 +327,18 @@ class CloudLLMClient(LocalLLMClient):
         JSON mode mirrors the Ollama client's hardcoded `format: json`. Every
         caller reaches this through generate_json(), whose prompt already
         contains the word "json" that OpenAI-compatible JSON mode requires.
+
+        A 429 that announces a reset within MAX_RATE_LIMIT_WAIT is waited out
+        once; any other rate limit is reported immediately.
         """
         try:
-            response = requests.post(
-                f"{self.base_url}/chat/completions",
-                json={
-                    "model": self.model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "response_format": {"type": "json_object"},
-                },
-                headers=self._headers,
-                timeout=self.timeout,
-            )
+            response = self._post_chat(prompt, temperature, max_tokens)
+            if response.status_code == 429:
+                delay = _rate_limit_wait(response.headers)
+                if delay is not None:
+                    logger.info("Rate limited; retrying once in %.1f s", delay)
+                    time.sleep(delay)
+                    response = self._post_chat(prompt, temperature, max_tokens)
 
             if response.status_code == 200:
                 result = response.json()
@@ -287,6 +349,7 @@ class CloudLLMClient(LocalLLMClient):
                 raise Exception(
                     f"Model '{self.model}' not available on this endpoint. "
                     "Cloud providers retire models; pick a current one."
+                    + self._available_models_hint()
                 )
             if response.status_code == 429:
                 raise Exception(
