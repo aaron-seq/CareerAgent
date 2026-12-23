@@ -154,35 +154,3 @@ class CVParser:
             )
 
         return urls
-
-    def extract_links(self, cv_profile: CVProfile) -> list:
-        """Extract all URLs from CV profile"""
-        links = []
-
-        if cv_profile.github:
-            links.append(cv_profile.github)
-        if cv_profile.linkedin:
-            links.append(cv_profile.linkedin)
-        if cv_profile.portfolio:
-            links.append(cv_profile.portfolio)
-
-        for project in cv_profile.projects:
-            if project.link:
-                links.append(project.link)
-            if project.github:
-                links.append(project.github)
-
-        return links
-
-    def extract_metrics(self, cv_profile: CVProfile) -> list:
-        """Extract all quantifiable metrics from CV"""
-        metrics = []
-
-        for exp in cv_profile.experiences:
-            metrics.extend(exp.metrics)
-
-        for project in cv_profile.projects:
-            if project.impact:
-                metrics.append(project.impact)
-
-        return metrics
