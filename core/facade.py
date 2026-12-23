@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlmodel import col, select
 
 from .alerting import build_digest
@@ -279,16 +279,22 @@ def load_cv(cv_id: int) -> Optional[CVProfile]:
         return CVRepository(session).get(cv_id)
 
 
-def saved_cv_profiles(limit: int = 20) -> list[dict[str, Any]]:
-    """List recent local profiles without decrypting their candidate payloads."""
+def saved_cv_profiles(limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+    """One page of local profiles, newest first, without decrypting any CV.
+
+    Pages are stable: equal save times fall back to the row id.
+    """
     if not 1 <= limit <= 100:
         raise ValueError("Profile limit must be between 1 and 100.")
+    if offset < 0:
+        raise ValueError("Profile offset must not be negative.")
     init_persistence()
     with get_session() as session:
         rows = session.exec(
             select(CVProfileRow.id, CVProfileRow.name, CVProfileRow.created_at)
             .where(col(CVProfileRow.payload).is_not(None))
             .order_by(col(CVProfileRow.created_at).desc(), col(CVProfileRow.id).desc())
+            .offset(offset)
             .limit(limit)
         ).all()
         # ``saved_label`` is for people; ``created_at`` stays ISO for machines.
@@ -301,6 +307,17 @@ def saved_cv_profiles(limit: int = 20) -> list[dict[str, Any]]:
             }
             for cv_id, name, created_at in rows
         ]
+
+
+def saved_cv_count() -> int:
+    """How many saved CVs :func:`saved_cv_profiles` can page through."""
+    init_persistence()
+    with get_session() as session:
+        return session.exec(
+            select(func.count())
+            .select_from(CVProfileRow)
+            .where(col(CVProfileRow.payload).is_not(None))
+        ).one()
 
 
 def save_candidate_profile(

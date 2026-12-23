@@ -1262,6 +1262,75 @@ def _render_apply_target(job_id: int | None, label: str = "Open application") ->
     st.caption(target["note"])
 
 
+#: Saved CVs listed at first and added by each "Show older CVs" click.
+SAVED_CV_PAGE = 20
+
+
+def _show_older_cvs() -> None:
+    st.session_state.saved_cv_pages += 1
+
+
+def _render_saved_cv_picker() -> None:
+    """Restore any saved CV; the newest are listed first and the rest on request."""
+    pages = st.session_state.setdefault("saved_cv_pages", 1)
+    try:
+        with st.spinner("Loading saved CVs..."):
+            saved = {
+                item["id"]: item
+                for page in range(pages)
+                for item in facade.saved_cv_profiles(
+                    limit=SAVED_CV_PAGE, offset=page * SAVED_CV_PAGE
+                )
+            }
+            older = min(facade.saved_cv_count() - len(saved), SAVED_CV_PAGE)
+    except Exception as exc:
+        _log_failure("Listing saved CVs", exc)
+        st.warning("Saved profiles could not be listed. Check database access.")
+        return
+    labels = {
+        cv_id: f"{item['name'] or 'Unnamed profile'} (saved {item['saved_label']})"
+        for cv_id, item in saved.items()
+    }
+    active = st.session_state.cv_id
+    if active is not None and st.session_state.cv_profile:
+        # Listed even when it is older than the pages loaded so far.
+        labels.setdefault(active, st.session_state.cv_profile.name or "Unnamed profile")
+        labels[active] += " - in use now"
+    if not labels:
+        st.caption("No saved CVs yet. CVs you create or import will be listed here.")
+        return
+    with st.expander("Use a saved CV", expanded=not st.session_state.cv_profile):
+        if st.session_state.get("saved_cv_choice") not in labels:
+            st.session_state.saved_cv_choice = next(iter(labels))
+        saved_id = st.selectbox(
+            "Saved profile",
+            list(labels),
+            format_func=labels.__getitem__,
+            key="saved_cv_choice",
+        )
+        if older > 0:
+            st.button(
+                f"Show {older} older CV{'s' if older > 1 else ''}",
+                key="show_older_cvs",
+                on_click=_show_older_cvs,
+            )
+        if st.button("Use this CV", use_container_width=True):
+            try:
+                profile = facade.load_cv(saved_id)
+                if profile is None:
+                    st.error(
+                        "That profile is unavailable. Choose another or upload a CV."
+                    )
+                else:
+                    _use_profile(profile, saved_id)
+                    _rerun()
+            except Exception:
+                st.error(
+                    "This CV could not be opened. Check database access and restore "
+                    "its original encryption key; keep the current key unchanged."
+                )
+
+
 # Page 1: Onboarding
 def page_onboarding():
     """Onboarding screen - CV upload and preferences"""
@@ -1270,37 +1339,7 @@ def page_onboarding():
         "Create, import or restore your CV, then prepare materials for the jobs you choose."
     )
     st.caption("CV building, downloads, job browsing and tracking work without AI.")
-    try:
-        saved_profiles = facade.saved_cv_profiles()
-    except Exception:
-        saved_profiles = []
-        st.warning("Saved profiles could not be listed. Check database access.")
-    if saved_profiles:
-        with st.expander("Use a saved CV", expanded=not st.session_state.cv_profile):
-            profiles_by_id = {item["id"]: item for item in saved_profiles}
-            saved_id = st.selectbox(
-                "Saved profile",
-                list(profiles_by_id),
-                format_func=lambda value: (
-                    f"{profiles_by_id[value]['name'] or 'Unnamed profile'} "
-                    f"(saved {profiles_by_id[value]['saved_label']})"
-                ),
-            )
-            if st.button("Use this CV", use_container_width=True):
-                try:
-                    profile = facade.load_cv(saved_id)
-                    if profile is None:
-                        st.error(
-                            "That profile is unavailable. Choose another or upload a CV."
-                        )
-                    else:
-                        _use_profile(profile, saved_id)
-                        _rerun()
-                except Exception:
-                    st.error(
-                        "This CV could not be opened. Check database access and restore "
-                        "its original encryption key; keep the current key unchanged."
-                    )
+    _render_saved_cv_picker()
 
     llm_ready = bool(st.session_state.llm_client)
     if st.session_state.get("cv_save_notice"):
