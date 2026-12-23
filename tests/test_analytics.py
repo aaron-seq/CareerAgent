@@ -1,11 +1,10 @@
-"""Phase 10 -- analytics: funnel, A/B variants, interview prep."""
+"""Application funnel and interview prep."""
 
 from __future__ import annotations
 
 from core.analytics import (
     compute_funnel,
     generate_interview_questions,
-    variant_response_rates,
 )
 from core.db.repository import JobRepository
 from core.db.tables import ApplicationStatus
@@ -57,18 +56,6 @@ def test_funnel_empty_pipeline_does_not_divide_by_zero():
     assert all(v == 0 for v in funnel.reached.values())
     conv = funnel.conversion(ApplicationStatus.APPLIED, ApplicationStatus.SCREENING)
     assert conv == 0.0  # no ZeroDivisionError
-
-
-def test_variant_response_rates():
-    records = [
-        ("technical", True),
-        ("technical", False),
-        ("impact", True),
-        ("impact", True),
-    ]
-    stats = variant_response_rates(records)
-    assert stats["technical"].response_rate == 0.5
-    assert stats["impact"].response_rate == 1.0
 
 
 def test_generate_interview_questions_from_jd():

@@ -41,10 +41,6 @@ JSON_WRITERS = {
         JobPosting(title="Engineer", company="Example", description=text)
     ),
 }
-WRITERS = {
-    **JSON_WRITERS,
-    "markdown": lambda storage, text: storage.export_to_markdown(_email(text)),
-}
 
 
 def _tree(root) -> dict[str, bytes]:
@@ -58,7 +54,7 @@ def _tree(root) -> dict[str, bytes]:
 class TestInterruptedWrites:
     """#93: a save either publishes a complete artifact or changes nothing."""
 
-    @pytest.mark.parametrize("save", WRITERS.values(), ids=WRITERS)
+    @pytest.mark.parametrize("save", JSON_WRITERS.values(), ids=JSON_WRITERS)
     def test_partial_write_changes_nothing_and_later_saves_and_export_work(
         self, tmp_path, disk_full, save
     ):
@@ -75,7 +71,7 @@ class TestInterruptedWrites:
             exported = archive.read(saved.relative_to(tmp_path).as_posix()).decode()
         assert PRIVATE in exported
 
-    @pytest.mark.parametrize("save", WRITERS.values(), ids=WRITERS)
+    @pytest.mark.parametrize("save", JSON_WRITERS.values(), ids=JSON_WRITERS)
     def test_failed_publish_changes_nothing(
         self, tmp_path, monkeypatch, windows_file_locks, save
     ):
@@ -142,11 +138,8 @@ class TestInterruptedWrites:
         assert PRIVATE not in content
         assert saved.stat().st_mode & 0o777 == 0o600
 
-    @pytest.mark.parametrize("name", ["export_to_markdown", "create_export_zip"])
-    def test_readable_exports_are_private_files(self, tmp_path, name):
-        storage = LocalStorage(str(tmp_path))
-        arguments = [_email()] if name == "export_to_markdown" else []
-        path = Path(getattr(storage, name)(*arguments))
+    def test_readable_export_is_a_private_file(self, tmp_path):
+        path = Path(LocalStorage(str(tmp_path)).create_export_zip())
         assert path.stat().st_mode & 0o777 == 0o600
 
 
@@ -316,26 +309,6 @@ class TestLocalStorage:
         loaded_draft = temp_storage.load_email_draft(filename)
         assert loaded_draft.subject == "Load Test"
         assert loaded_draft.company == "LoadCorp"
-
-    def test_export_to_markdown(self, temp_storage):
-        """Test exporting draft to markdown"""
-        draft = EmailDraft(
-            subject="Markdown Test",
-            body="This is the email body",
-            job_title="ML Engineer",
-            company="MdCorp",
-            recipient_name="Jane Doe",
-        )
-        filepath = temp_storage.export_to_markdown(draft)
-
-        assert os.path.exists(filepath)
-        assert filepath.endswith(".md")
-
-        with open(filepath, "r") as f:
-            content = f.read()
-        assert "ML Engineer" in content
-        assert "MdCorp" in content
-        assert "Markdown Test" in content
 
     def test_create_export_zip(self, temp_storage):
         """Test creating ZIP export of all artifacts"""

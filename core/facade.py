@@ -1080,17 +1080,6 @@ def record_opt_out(email: str) -> None:
         ).opt_out(email)
 
 
-def job_from_dict(d: dict[str, Any]) -> JobPosting:
-    """Rehydrate a JobPosting from a top_jobs() card (for tailoring/scoring)."""
-    with get_session() as session:
-        row = JobRepository(session).get(d["id"])
-        return (
-            row_to_job(row)
-            if row
-            else JobPosting(title=d["title"], company=d["company"])
-        )
-
-
 # --------------------------------------------------------------------------- #
 # Careers-URL discovery (ATS detection -> JSON-LD fallback)
 # --------------------------------------------------------------------------- #
