@@ -7,11 +7,12 @@ profile URL from the candidate's name. Fabricated credentials are a hard no
 (CLAUDE.md guardrail 4), and a guessed link 404s in front of a recruiter.
 """
 
+import logging
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from core.cv_parser import CVParser
+from core.cv_parser import MAX_CV_CHARS, CVParser
 from core.llm import LLMError
 
 
@@ -77,6 +78,31 @@ class TestHyperlinkRecovery:
     def test_link_extraction_failure_is_non_fatal(self, mock_open):
         """A PDF with no annotation layer still parses, just without links"""
         assert CVParser(Mock())._extract_hyperlinks_from_pdf("cv.pdf") == []
+
+
+class TestTruncation:
+    def test_dropped_text_is_reported_and_logged_by_size_only(self, caplog):
+        parser = CVParser(_llm_returning({"name": "A"}))
+        cv_text = "Private synthetic CV " + "x" * MAX_CV_CHARS
+
+        with caplog.at_level(logging.DEBUG, logger="core.cv_parser"):
+            parser.parse_text(cv_text)
+
+        assert parser.omitted_chars == len("Private synthetic CV ")
+        (warning,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert str(len(cv_text)) in warning.getMessage()
+        assert "Private" not in caplog.text
+
+    def test_complete_cv_reports_nothing_omitted_even_after_a_long_one(self, caplog):
+        parser = CVParser(_llm_returning({"name": "A"}))
+        assert parser.omitted_chars == 0
+        parser.parse_text("x" * (MAX_CV_CHARS + 1))
+        assert parser.omitted_chars == 1
+        caplog.clear()
+        # Links are added after the cut and must not count as omitted text.
+        parser.parse_text("x" * MAX_CV_CHARS, links=["https://example.com/me"])
+        assert parser.omitted_chars == 0
+        assert not caplog.records
 
 
 class TestProviderErrors:

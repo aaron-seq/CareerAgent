@@ -17,12 +17,17 @@ from .prompts import CV_PARSE_PROMPT
 
 logger = logging.getLogger(__name__)
 
+# Approx. 3000 tokens: keeps a request inside small context windows and quotas.
+MAX_CV_CHARS = 12_000
+
 
 class CVParser:
     """Parse CV from PDF or text and extract structured data"""
 
     def __init__(self, llm_client: LocalLLMClient):
         self.llm = llm_client
+        #: Characters at the end of the last CV that the model never saw.
+        self.omitted_chars = 0
 
     def parse_pdf(self, pdf_path: str) -> CVProfile:
         """Parse CV from PDF file"""
@@ -46,14 +51,20 @@ class CVParser:
 
         ``links`` carries URLs recovered from the PDF's annotation layer. They
         are appended *after* truncation so a long CV can never push the
-        contact links out of the prompt.
+        contact links out of the prompt. ``omitted_chars`` tells the caller how
+        much was cut, so a partly read CV is not presented as complete.
         """
         if not cv_text or len(cv_text.strip()) < 50:
             raise ValueError("CV text is too short or empty")
 
-        # Truncate text to avoid token limits and reduce latency (approx 3000 tokens)
-        if len(cv_text) > 12000:
-            cv_text = cv_text[:12000]
+        self.omitted_chars = max(0, len(cv_text) - MAX_CV_CHARS)
+        if self.omitted_chars:
+            logger.warning(
+                "CV text of %d chars exceeds the limit; the last %d were not parsed",
+                len(cv_text),
+                self.omitted_chars,
+            )
+            cv_text = cv_text[:MAX_CV_CHARS]
 
         if links:
             listed = "\n".join(f"- {url}" for url in links)
