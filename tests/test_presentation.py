@@ -30,10 +30,8 @@ from core.presentation import (
     format_salary,
     job_chips,
     link_problem,
-    match_quality,
     outreach_problem,
     risk_notes,
-    truncate,
 )
 
 
@@ -77,33 +75,6 @@ def test_format_relative_date_handles_none_and_future():
     now = datetime(2026, 6, 1)
     assert format_relative_date(None) is None
     assert format_relative_date(now + timedelta(days=2), now=now) == "just posted"
-
-
-@pytest.mark.parametrize(
-    "score,word,tone",
-    [
-        (92, "Strong match", "good"),
-        (60, "Good match", "good"),
-        (40, "Fair match", "warn"),
-        (10, "Weak match", "bad"),
-        (None, "Unscored", "neutral"),
-    ],
-)
-def test_match_quality_words_the_score(score, word, tone):
-    assert match_quality(score) == (word, tone)
-
-
-def test_truncate_cuts_on_a_word_boundary():
-    text = "The quick brown fox jumps over the lazy dog"
-    result = truncate(text, limit=20)
-    assert result.endswith("…")
-    assert len(result) <= 21
-    assert not result[:-1].endswith(" ")
-
-
-def test_truncate_leaves_short_text_alone():
-    assert truncate("short", limit=50) == "short"
-    assert truncate(None) == ""
 
 
 # --------------------------------------------------------------------------- #

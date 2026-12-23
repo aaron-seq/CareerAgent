@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 from core import facade
 from core.db import get_session
-from core.db.repository import JobRepository
+from core.db.repository import CompanyRepository, JobRepository
 from core.ingestion import IngestionResult
 from core.models import CVProfile, JobPosting
 from core.storage import LocalStorage
@@ -383,3 +383,49 @@ def test_an_application_that_was_not_stored_is_not_confirmed(
     [warning] = [item.value for item in app.warning]
     assert "not added" in warning and "database" in warning
     assert not any("Added" in item.value for item in app.success)
+
+
+# -- What a job card says --------------------------------------------------- #
+
+
+def _job_with_facts(company=None, **facts):
+    """A stored job with the facts a job board or enrichment would add."""
+    job_id = facade.persist_manual_job(_job())
+    with get_session() as session:
+        row = JobRepository(session).get(job_id)
+        if company:
+            employer = CompanyRepository(session).get_or_create("Example", **company)
+            row.company_id = employer.id
+        for name, value in facts.items():
+            setattr(row, name, value)
+        session.add(row)
+
+
+@pytest.mark.parametrize(
+    "facts,shown",
+    [
+        ({"salary_min": 90000, "salary_max": 110000}, "£90k–110k"),
+        ({"salary_min": None, "salary_max": 110000}, "£110k"),
+    ],
+)
+def test_a_job_card_shows_the_whole_salary(temp_db, tmp_path, facts, shown):
+    """The card named only a minimum, without its currency."""
+    _job_with_facts(
+        **facts,
+        salary_currency="GBP",
+        location="London",
+        remote=True,
+        company={"sponsors_visa": True},
+    )
+    app = _app(tmp_path)
+    [line] = [item.value for item in app.markdown if "London" in item.value]
+    assert line == f"Remote · London · {shown} · Visa sponsor"
+
+
+def test_a_job_card_warns_about_each_risk(temp_db, tmp_path):
+    _job_with_facts(ghost_score=0.8, company={"had_layoffs": True})
+    app = _app(tmp_path)
+    warnings = [item.value for item in app.warning]
+    assert len([w for w in warnings if "ghost job" in w]) == 1
+    assert len([w for w in warnings if "layoffs" in w]) == 1
+    assert not any("layoffs" in item.value for item in app.caption)

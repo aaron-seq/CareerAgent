@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, Iterable, Mapping, Optional, Tuple, Union
+from typing import Any, Iterable, Mapping, Optional, Union
 from urllib.parse import urlsplit
 
 from .llm import LLMAdvice, LLMError
@@ -80,28 +80,6 @@ def format_relative_date(
         return f"{weeks} week{'s' if weeks > 1 else ''} ago"
     months = days // 30
     return f"{months} month{'s' if months > 1 else ''} ago"
-
-
-def match_quality(score: Optional[float]) -> Tuple[str, str]:
-    """A word and a tone for a 0-100 match score; a bare '43%' means little."""
-    if score is None:
-        return "Unscored", "neutral"
-    if score >= 75:
-        return "Strong match", "good"
-    if score >= 55:
-        return "Good match", "good"
-    if score >= 35:
-        return "Fair match", "warn"
-    return "Weak match", "bad"
-
-
-def truncate(text: Optional[str], limit: int = 140) -> str:
-    """Trim to a word boundary with an ellipsis."""
-    text = (text or "").strip()
-    if len(text) <= limit:
-        return text
-    cut = text[:limit].rsplit(" ", 1)[0] or text[:limit]
-    return f"{cut}…"
 
 
 def job_chips(job: dict[str, Any], now: Optional[datetime] = None) -> list[str]:

@@ -35,9 +35,11 @@ from core.presentation import (
     amount_text,
     cv_import_problem,
     discovery_problem,
+    job_chips,
     link_problem,
     missing_sender_details,
     outreach_problem,
+    risk_notes,
 )
 from core.resume.tailor import FabricationError
 from core.storage import LocalStorage
@@ -3230,29 +3232,17 @@ def _render_job_matches() -> None:
         else:
             score = "needs re-score" if outdated else "unscored"
         with st.expander(f"[{score}] {job['title']} - {job['company']}"):
-            st.write(f"**Location:** {job['location'] or 'N/A'}")
+            facts = job_chips(job)
+            if facts:
+                st.write(" · ".join(facts))
             if job.get("source"):
                 st.caption(f"Source: {facade.provider_label(job['source'])}")
             if job.get("attribution"):
                 st.caption(job["attribution"])
-            if job["salary_min"]:
-                st.write(f"**Salary:** {int(job['salary_min']):,}+")
-
-            # Company + risk signals from enrichment.
-            signals = []
-            if job.get("sponsors_visa"):
-                signals.append("Visa sponsor")
             if job.get("glassdoor_rating"):
-                signals.append(f"Glassdoor {job['glassdoor_rating']}")
-            if job.get("had_layoffs"):
-                signals.append("Recent layoffs")
-            if signals:
-                st.caption(" · ".join(signals))
-            if job.get("ghost_score") and job["ghost_score"] > 0.6:
-                st.warning(
-                    f"Possible ghost job (risk {job['ghost_score']:.0%}) - "
-                    "stale or vague posting."
-                )
+                st.caption(f"Glassdoor {job['glassdoor_rating']}")
+            for risk in risk_notes(job):
+                st.warning(risk)
 
             if outdated:
                 st.caption(f"No current score. {job['score_stale_reason']}")
