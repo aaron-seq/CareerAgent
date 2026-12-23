@@ -899,7 +899,7 @@ def test_due_followups_is_empty_until_applied_and_due(temp_db):
     card = due[0]
     assert card["application_id"] == app_id
     assert card["overdue"] is True
-    assert card["days_until_follow_up"] < 0
+    assert card["days_until_follow_up"] == -1
     assert card["days_since_applied"] == 0
     # The posting URL is what makes the card actionable -- it is where the
     # autofill extension runs.
@@ -926,14 +926,14 @@ def test_snooze_moves_a_long_overdue_reminder_into_the_future(temp_db):
     app_id = _seed_application()
     facade.advance_application(app_id, "applied")
     _shift_follow_up(app_id, -17)
-    assert facade.due_followups()[0]["days_until_follow_up"] <= -10
+    assert facade.due_followups()[0]["days_until_follow_up"] == -10
 
     res = facade.snooze_followup(app_id, days=3)
     assert res["ok"] is True
     assert facade.due_followups() == []
     card = facade.pipeline_board()["applied"][0]
     assert card["next_follow_up"] == res["next_follow_up"]
-    assert card["days_until_follow_up"] == 2  # 3 days less the moments since
+    assert card["days_until_follow_up"] == 3
 
 
 @respx.mock

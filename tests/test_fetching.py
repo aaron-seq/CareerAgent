@@ -255,3 +255,37 @@ def test_polite_fetcher_retries_on_5xx():
         resp = fetcher.get("https://flaky.example/p", use_cache=False)
     assert resp.text == "recovered"
     assert route.call_count == 2
+
+
+@respx.mock
+def test_polite_fetcher_follows_redirects_and_asks_each_site():
+    """A moved careers page used to read as an empty one."""
+    for host in ("old", "new"):
+        respx.get(f"https://{host}.example/robots.txt").mock(
+            return_value=httpx.Response(200, text="User-agent: *\nDisallow: /private")
+        )
+    old = "https://old.example"
+    respx.get(f"{old}/jobs").mock(
+        return_value=httpx.Response(301, headers={"location": "/careers"})
+    )
+    respx.get(f"{old}/careers").mock(
+        return_value=httpx.Response(302, headers={"location": "https://new.example/a"})
+    )
+    respx.get("https://new.example/a").mock(
+        return_value=httpx.Response(200, text="moved here")
+    )
+    respx.get(f"{old}/hidden").mock(
+        return_value=httpx.Response(
+            302, headers={"location": "https://new.example/private/1"}
+        )
+    )
+    respx.get(f"{old}/loop").mock(
+        return_value=httpx.Response(302, headers={"location": "/loop"})
+    )
+    with httpx.Client() as client:
+        fetcher = PoliteFetcher(client=client, sleep=lambda *_: None)
+        assert fetcher.get(f"{old}/jobs").text == "moved here"
+        with pytest.raises(RobotsDisallowed):
+            fetcher.get(f"{old}/hidden")
+        with pytest.raises(httpx.TooManyRedirects):
+            fetcher.get(f"{old}/loop")

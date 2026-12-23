@@ -23,6 +23,7 @@ from core import facade
 from core.contact_finder import ContactFinder, SearchUnavailable
 from core.cv_parser import CVParser
 from core.db import DatabaseUpgradeError
+from core.fetching import RobotsDisallowed
 from core.job_finder import JobFinder
 
 # Core imports
@@ -2022,6 +2023,9 @@ def page_discovery():
                 try:
                     finder = JobFinder(st.session_state.llm_client)
                     job = finder.fetch_job_details(job_url.strip())
+                except RobotsDisallowed:
+                    failure = discovery_problem("robots.txt")
+                    job = None
                 except Exception as exc:
                     # Page problems return None, so this is the model.
                     _log_failure("Reading a job page", exc)

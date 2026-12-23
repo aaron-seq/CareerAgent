@@ -37,7 +37,9 @@ def test_a_local_app_offers_no_deploy_button():
     assert CONFIG["client"]["toolbarMode"] == "viewer"
 
 
-def test_a_local_app_talks_only_to_this_computer():
-    """Streamlit otherwise listens on every interface and reports usage."""
-    assert CONFIG["server"]["address"] == "localhost"
+def test_streamlit_does_not_report_usage():
     assert CONFIG["browser"]["gatherUsageStats"] is False
+
+
+def test_only_this_computer_can_open_the_app():
+    assert CONFIG["server"]["address"] == "localhost"

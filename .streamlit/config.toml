@@ -13,6 +13,7 @@ font="sans serif"
 address="localhost"
 
 [browser]
+# Streamlit would otherwise report usage to its own servers.
 gatherUsageStats=false
 
 [client]
