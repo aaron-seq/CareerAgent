@@ -96,7 +96,7 @@ class LocalLLMClient:
 
         except requests.exceptions.Timeout as e:
             raise LLMAdvice(
-                "LLM request timed out. Try a smaller model or reduce prompt size."
+                "The model timed out. Try a smaller model or a shorter text."
             ) from e
         except LLMError:
             raise
@@ -361,7 +361,7 @@ class CloudLLMClient(LocalLLMClient):
 
         except requests.exceptions.Timeout as e:
             raise LLMAdvice(
-                "LLM request timed out. Try a smaller model or reduce prompt size."
+                "The model timed out. Try a smaller model or a shorter text."
             ) from e
         except LLMError:
             raise

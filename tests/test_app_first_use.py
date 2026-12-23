@@ -214,6 +214,27 @@ def test_the_default_job_board_needs_no_key_and_has_a_readable_name(temp_db, tmp
     assert not _find(app, "text_input", "Keywords (optional)").disabled
 
 
+def test_job_discovery_speaks_to_job_seekers_not_developers(
+    temp_db, tmp_path, monkeypatch
+):
+    found = {"stored": 2, "errors": [], "method": "jsonld", "ats_type": None}
+    monkeypatch.setattr(facade, "discover_from_url", Mock(return_value=found))
+    app = _app(tmp_path, "discovery")
+    modes = app.radio(key="discovery_mode").options
+    shown = [app.radio(key="discovery_mode").help]
+    _find(app, "text_input", "Careers page or job board URL").set_value(
+        "https://careers.example.com"
+    )
+    _click(app, "Discover jobs")
+    assert _says(app, "2 job")
+    for mode in modes:
+        app.radio(key="discovery_mode").set_value(mode).run()
+        shown += [*_messages(app), *(item.value for item in app.markdown)]
+    text = " ".join(item for item in shown if "<style>" not in item)
+    for word in ("API-first", "JSON-LD", "aggregator", "deduplicated", "LLM", "ATS"):
+        assert word not in text
+
+
 # -- Typed text and navigation ---------------------------------------------- #
 
 

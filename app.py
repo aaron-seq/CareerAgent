@@ -1805,14 +1805,17 @@ def page_onboarding():
             _rerun()
 
 
+def _jobs_saved(count: int) -> str:
+    return f"Saved {count} job{'' if count == 1 else 's'} to Pipeline."
+
+
 # Page 2: Job Discovery
 def page_discovery():
     """Job discovery screen"""
     st.title("Job Discovery")
     st.markdown(
-        "API-first discovery: pull structured postings straight from a "
-        "company's ATS, or extract them from a careers page. Web search is a "
-        "last-resort fallback."
+        "Read the jobs on a company's careers page, search a job board, or paste a "
+        "posting you found. Use web search only when nothing else works."
     )
 
     if not st.session_state.cv_profile:
@@ -1834,9 +1837,9 @@ def page_discovery():
         ],
         horizontal=True,
         help=(
-            "Careers URL auto-detects Greenhouse/Lever/Ashby and uses their "
-            "public API; otherwise it reads schema.org JSON-LD, honoring "
-            "robots.txt. Job boards query aggregator APIs by keyword."
+            "A careers URL works for sites built on Greenhouse, Lever, Ashby and "
+            "similar systems, and for pages that publish their job details in a "
+            "standard form. Job boards list jobs from many companies."
         ),
         key="discovery_mode",
     )
@@ -1855,7 +1858,7 @@ def page_discovery():
             if problem:
                 st.warning(problem)
             else:
-                with st.spinner("Detecting ATS / reading structured data..."):
+                with st.spinner("Reading the careers page..."):
                     try:
                         result = facade.discover_from_url(careers_url.strip())
                     except Exception as exc:
@@ -1863,15 +1866,7 @@ def page_discovery():
                         result = {"stored": 0, "errors": [None], "method": "error"}
 
                 if result["stored"]:
-                    method = (
-                        f"{result.get('ats_type', '')} API"
-                        if result["method"] == "ats"
-                        else "JSON-LD extraction"
-                    )
-                    st.success(
-                        f"Stored {result['stored']} job(s) via {method}. "
-                        "See them scored on the Pipeline screen."
-                    )
+                    st.success(_jobs_saved(result["stored"]))
                     _score_imported_jobs()
                 else:
                     for problem in dict.fromkeys(
@@ -1892,17 +1887,16 @@ def page_discovery():
                     )
 
         st.info(
-            "Discovered jobs are deduplicated, enriched, and scored on the "
-            "**Pipeline** screen.",
+            "Jobs found here appear on the **Pipeline** screen. The same job found "
+            "twice is listed once.",
             icon=None,
         )
 
     elif mode == "Job boards (API)":
         st.caption(
-            "Structured results from aggregator APIs. Remotive, Arbeitnow, "
-            "Jobicy, RemoteOK and Himalayas need no key; The Muse works "
-            "keyless at a lower rate limit; Adzuna requires ADZUNA_APP_ID / "
-            "ADZUNA_APP_KEY in your environment."
+            "Remotive, Arbeitnow, Jobicy, RemoteOK and Himalayas need no key. The "
+            "Muse allows fewer searches without one. Adzuna needs ADZUNA_APP_ID and "
+            "ADZUNA_APP_KEY in the .env file."
         )
         bcol1, bcol2 = st.columns([1, 2])
         with bcol1:
@@ -1941,10 +1935,7 @@ def page_discovery():
                 if result.errors:
                     st.error(f"{board}: {discovery_problem(result.errors[0])}")
                 elif result.upserted:
-                    st.success(
-                        f"Stored {result.upserted} job(s) from {board}. "
-                        "See them scored on the Pipeline screen."
-                    )
+                    st.success(_jobs_saved(result.upserted))
                     _score_imported_jobs()
                 else:
                     st.warning("No jobs returned. Try different keywords.")
@@ -1957,9 +1948,9 @@ def page_discovery():
 
     elif mode == "Web Search (fallback)":
         st.caption(
-            "Fallback only. Search results are unstructured snippets, not real "
-            "postings - no salary, dates, or reliable company data. Prefer a "
-            "careers URL when you have one. Requires the local LLM."
+            "Fallback only. Results are short excerpts, not real postings: no "
+            "salary, dates or reliable company names. Prefer a careers URL when "
+            "you have one. Needs a connected AI model."
         )
         if not st.session_state.llm_client:
             st.info(
