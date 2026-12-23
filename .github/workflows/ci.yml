@@ -111,9 +111,17 @@ jobs:
       - name: Audit resolved application and test graph against PyPI
         env:
           TARGET: ${{ matrix.target }}
+          # Pillow has no release that fixes this one (#119), and nothing here
+          # uses the affected module. After the last day the audit fails again.
+          EXCEPTION: CVE-2026-137940
+          EXCEPTION_LAST_DAY: "2027-01-31"
         run: |
+          ignore=()
+          if [[ ! "$(date -u +%F)" > "$EXCEPTION_LAST_DAY" ]]; then
+            ignore=(--ignore-vuln "$EXCEPTION")
+          fi
           python -m pip_audit --strict --vulnerability-service pypi \
-            --disable-pip --require-hashes \
+            --disable-pip --require-hashes "${ignore[@]}" \
             -r "requirements/locks/test-py${TARGET}.txt" \
             --format json --output "dependency-audit-py${TARGET}.json"
 

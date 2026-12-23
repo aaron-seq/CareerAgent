@@ -21,6 +21,11 @@ life. An advisory type check allowed real return/JSON-shape defects to persist.
 - Isolate/hash-lock the PyPA audit tool. Audit resolved test graphs against the
   actual PyPI feed, preserve reports and fail on findings or collection errors.
   Do not use ignored advisory IDs or equate no findings with product safety.
+  (Amended 2026-12-23: the owner may accept an exception for one advisory that has
+  no fixed release and does not affect the app. It needs an issue and a last day,
+  after which CI fails on it again. The
+  [lock guide](../../requirements/locks/README.md#security-driven-compatibility-change)
+  lists the current one.)
 - Run weekly/manual unconstrained upstream compatibility tests separately from
   frozen PR checks. Dependabot monitors manifests and Actions; lock updates
   remain reviewed, not assumed automatic.
