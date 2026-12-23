@@ -115,11 +115,55 @@ def test_requirement_sentences_do_not_become_word_lists():
     assert _keywords(CVProfile(), job) == {"python", "terraform"}
 
 
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "You will excel.",
+        "Excel at building relationships.",
+        "Excel in a fast-paced team.",
+        "We want people who excel, and you'll excel here.",
+        "A manager who helps you excel.",
+        "A chance to excel.",
+        "React quickly to incidents.",
+        "You react to customer needs.",
+        "Customers expect a swift reply, swift response and swift resolution.",
+        "Treat rust and corrosion; rust removal.",
+    ],
+)
+def test_ordinary_words_are_not_read_as_technologies(prose):
+    listed = JobPosting(title="Role", company="Example", requirements=[prose])
+    described = JobPosting(title="Role", company="Example", description=prose)
+    assert job_skills(listed) == job_skills(described) == []
+
+
+@pytest.mark.parametrize(
+    "prose, expected",
+    [
+        ("proficient in excel", ["excel"]),
+        ("sql, excel, powerpoint", ["sql", "excel"]),
+        ("word and excel in the office, plus Microsoft Excel in finance", ["excel"]),
+        ("Export reports to Excel.", ["excel"]),
+        ("experience with react and typescript", ["react", "typescript"]),
+        ("exposure to react, ideally react native", ["react"]),
+        ("ios apps in swift or kotlin", ["swift", "kotlin"]),
+        ("a swift developer who has written rust", ["swift", "rust"]),
+        ("You will excel in our team; excel skills needed.", ["excel"]),
+    ],
+)
+def test_casually_written_technologies_are_recognized(prose, expected):
+    job = JobPosting(title="Role", company="Example", description=prose)
+    assert job_skills(job) == expected
+    cv = CVProfile(skills=[prose])
+    assert score_job(cv, job, HashingEmbedder()).missing_keywords == []
+
+
 def test_nothing_recognized_is_said_rather_than_invented():
-    result = score_job(CVProfile(skills=["Python"]), TEACHING, HashingEmbedder())
+    cv = CVProfile(skills=["Python"], summary="Teacher in a village school.")
+    result = score_job(cv, TEACHING, HashingEmbedder())
     assert result.matched_keywords == result.missing_keywords == []
     assert "No recognized skills" in result.note
     # Similarity is the only signal left, so it is the whole score.
+    assert result.semantic > 0
     assert result.score == round(100 * result.semantic, 1)
     assert score_job(CVProfile(), SOFTWARE, HashingEmbedder()).note is None
 

@@ -8,11 +8,13 @@ create_draft() refuses to run before authenticate() -- both are exercised
 here.
 """
 
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 from googleapiclient.errors import HttpError
 
+from core.atomic import atomic_write
 from core.gmail_drafts import GmailDraftClient
 
 
@@ -58,6 +60,26 @@ class TestAuthenticate:
         assert client.service is not None
         assert (tmp_path / "token.json").read_text() == "{}"
         assert (tmp_path / "token.json").stat().st_mode & 0o777 == 0o600
+
+    @patch("core.gmail_drafts.build")
+    @patch("core.gmail_drafts.InstalledAppFlow")
+    def test_staged_token_has_a_name_that_git_and_docker_ignore(
+        self, mock_flow_cls, _build, tmp_path
+    ):
+        """The token is plaintext, and a killed process leaves its staged copy."""
+        (tmp_path / "credentials.json").write_text("{}")
+        flow = mock_flow_cls.from_client_secrets_file.return_value
+        flow.run_local_server.return_value.to_json.return_value = "{}"
+        client = _client(
+            credentials_path=str(tmp_path / "credentials.json"),
+            token_path=str(tmp_path / "token.json"),
+        )
+        with patch("core.gmail_drafts.atomic_write", wraps=atomic_write) as write:
+            client.authenticate()
+        root = Path(__file__).resolve().parents[1]
+        for ignore in (".gitignore", ".dockerignore"):
+            patterns = (root / ignore).read_text(encoding="utf-8").split()
+            assert f"{write.call_args.kwargs['prefix']}*" in patterns
 
     @patch("core.gmail_drafts.InstalledAppFlow")
     def test_interrupted_token_write_leaves_no_token_material(

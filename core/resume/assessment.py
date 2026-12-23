@@ -182,12 +182,27 @@ _SKILL_ALIASES: dict[str, tuple[str, ...]] = {
 # React cannot swallow React.js, while punctuation after a normal word works.
 _LEFT_BOUNDARY = r"(?<![\w+#.])"
 _RIGHT_BOUNDARY = r"(?![\w+#]|\.[\w])"
+# Four names are also ordinary words, and postings often write them in lower
+# case. Rule out the usual phrasings instead of requiring a capital.
+_ALIAS_REGEX = {
+    # "will excel", "excel at"; but "export to Excel" is the product.
+    "excel": r"(?:(?-i:E)|(?<!\bto )(?<!\bwill )(?<!\byou |\bwho |'ll )e)xcel"
+    r"(?! (?:at|in)\b)",
+    "react": r"react(?! (?:to|quickly)\b)",
+    "rust": r"rust(?! and corrosion| removal)",
+    "swift": r"swift(?! (?:repl|respon|resol))",
+}
 # (alias, canonical name, pattern)
 _PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
     (
         alias,
         canonical,
-        re.compile(_LEFT_BOUNDARY + re.escape(alias) + _RIGHT_BOUNDARY, re.IGNORECASE),
+        re.compile(
+            _LEFT_BOUNDARY
+            + _ALIAS_REGEX.get(alias, re.escape(alias))
+            + _RIGHT_BOUNDARY,
+            re.IGNORECASE,
+        ),
     )
     for canonical, aliases in _SKILL_ALIASES.items()
     for alias in aliases
