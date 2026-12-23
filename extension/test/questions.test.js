@@ -371,6 +371,7 @@ test('a compound or unrelated availability question gets no partial answer', () 
     'Are you available to start immediately?',
     'Start date and end date',
     'Start date of your most recent role',
+    'Start date of current position',
     'When did you start? (start date)',
     'Dates you are not available to start',
   ]) {
@@ -394,6 +395,12 @@ test('single availability questions are still answered', () => {
     ['When can you start?', '2027-02-01'],
     ['If hired, when are you available to start?', '2027-02-01'],
     ['Earliest possible start date (YYYY-MM-DD)', '2027-02-01'],
+    ["What's your notice period?", '4 weeks'],
+    ['Notice period (if applicable)', '4 weeks'],
+    ['If you are currently employed, what is your notice period?', '4 weeks'],
+    ['Notice period at current company', '4 weeks'],
+    ['When can you start? (approximate date)', '2027-02-01'],
+    ['Potential start date', '2027-02-01'],
   ]) {
     assert.equal(answerFor({ label }, UK)?.value, value, label);
   }

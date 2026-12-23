@@ -61,7 +61,7 @@ const CONTACT_MODIFIERS = ['home', 'work', 'mobile', 'fax', 'pager'];
 const KEYWORD_RULES = [
   {
     key: 'fullName',
-    any: ['first and last name', 'first name and last name', 'first last name', 'first and last'],
+    any: ['first and last name', 'first name and last name', 'first and last', 'first last'],
   },
   {
     key: 'firstName',
@@ -76,19 +76,15 @@ const KEYWORD_RULES = [
   {
     key: 'email',
     any: ['email address', 'e-mail address', 'email', 'e-mail'],
-    filler: 'personal contact preferred primary best reach confirm verify re',
+    filler: 'personal contact current preferred primary best reach at confirm verify re id adresse',
   },
   {
     key: 'phone',
-    any: [
-      'with country code', 'including country code', 'include country code',
-      'with area code', 'including area code', 'include area code',
-      'phone', 'mobile', 'telephone', 'tel',
-    ],
-    filler: 'personal contact preferred primary best reach home cell number',
+    any: ['phone', 'mobile', 'telephone', 'tel'],
+    filler: 'personal contact current preferred primary best reach home cell number',
   },
-  { key: 'linkedin', any: ['linkedin'], filler: 'profile url link page public' },
-  { key: 'github', any: ['github'], filler: 'profile url link page public' },
+  { key: 'linkedin', any: ['linkedin'], filler: 'profile url link page public account' },
+  { key: 'github', any: ['github'], filler: 'profile url link page public account' },
   // Deliberately no bare "url" here: real ATS forms have several "<service>
   // URL" fields (LinkedIn URL, GitHub URL, Twitter URL, Portfolio URL...);
   // matching on "url" alone stole unrelated ones (e.g. "Twitter URL", seen
@@ -99,7 +95,11 @@ const KEYWORD_RULES = [
     any: ['portfolio', 'website', 'personal site'],
     filler: 'personal url link page site online',
   },
-  { key: 'location', any: ['location', 'city'], filler: 'where are located based current town residence' },
+  {
+    key: 'location',
+    any: ['location', 'city'],
+    filler: 'where which are do in located based current currently live reside residence home town',
+  },
   // Recognised so the field is handed over, but there is no saved value: a city
   // or region is not a street, state, postcode or country.
   {
@@ -107,16 +107,21 @@ const KEYWORD_RULES = [
     any: ['street', 'state', 'province', 'county', 'country', 'zip', 'postcode', 'postal', 'region'],
   },
   { key: 'address', any: ['address'] },
-  { key: 'fullName', any: ['full name', 'fullname', 'your name', 'name'], filler: 'full legal' },
+  { key: 'fullName', any: ['full name', 'fullname', 'your name', 'name'], filler: 'legal' },
 ];
 
 // Words that surround any prompt without changing its meaning.
 const FILLER = new Set(
-  `a an the your my our you please enter type provide add share insert input select choose pick
-  give us tell what whats is s of for to this here field question answer option one below click
+  `a an the your my our you please enter type provide include paste add share insert input select
+  choose pick full have give us tell what whats is s of for to this here field question answer option one below click
   tap required optional mandatory if applicable any and or e g eg example valid yes no
   candidate candidates applicant applicants`.split(/\s+/)
 );
+
+// Wording that never changes which value is wanted: a question number, the verb in
+// "please state your name", a dialling code, and "as it appears on your passport".
+const QUALIFIER =
+  /^\d+ |\bplease state\b|\b(?:with|incl(?:ud(?:e|ing))?) (?:country|area) code\b| as (?:it )?(?:appears|shown) on .*/g;
 
 // Someone or something other than the candidate, or a part or variant of a name
 // or number that the profile does not hold.
@@ -131,7 +136,7 @@ const NOT_THE_CANDIDATE = [
   'middle', 'maiden', 'former', 'previous', 'nickname', 'alias', 'initial', 'initials',
   'preferred name', 'preferred first name', 'preferred last name', 'preferred full name',
   'suffix', 'prefix', 'username', 'user name', 'display name', 'fax', 'pager', 'extension', 'ext',
-  'work phone', 'work email', 'work e mail', 'work mobile', 'work number', 'phone work',
+  'phone type', 'work phone', 'work email', 'work e mail', 'work mobile', 'work number', 'phone work',
   'email work', 'business phone', 'business email', 'office',
 ];
 
@@ -228,8 +233,7 @@ function withoutExampleAddresses(text) {
 
 /** The profile keys a cue mentions, and the words no rule accounts for. */
 function readIdentityCue(text) {
-  // Drop a question number and the verb in "please state your name".
-  let rest = ` ${normalizeForFuzzy(text).replace(/^\d+ |\bplease state /g, '')} `;
+  let rest = ` ${normalizeForFuzzy(text).replace(QUALIFIER, ' ').trim()} `;
   const keys = new Set();
   for (const rule of KEYWORD_RULES) {
     for (const phrase of rule.any.map(normalizeForFuzzy)) {
@@ -288,9 +292,8 @@ function resolveIdentity(field) {
   const precise = declared && declared.field !== 'url' ? declared.key : null;
   if (precise) keys.add(precise);
   // input type=email/tel say what kind of value it is, not whose.
-  const type = normalize(field.type);
-  if (type === 'email') keys.add('email');
-  if (type === 'tel') keys.add('phone');
+  const typed = { email: 'email', tel: 'phone' }[normalize(field.type)];
+  if (typed) keys.add(typed);
   // "name" and "address" are generic in ids (address[city], contact_name_email).
   const known = keys.size > 0;
   for (const cue of coded) {
@@ -309,9 +312,8 @@ function resolveIdentity(field) {
   }
   if (keys.size > 1 || !PROFILE_KEYS.includes(key)) return manual;
 
-  const about = [...labels, placeholder, field.name, field.id, precise ? '' : field.autocomplete];
-  const section = normalize(field.autocomplete).split(/\s+/).find((t) => t.startsWith('section-'));
-  if ([...about, section].some(mentionsSomeoneElse)) return manual;
+  const about = [...labels, placeholder, field.name, field.id, field.autocomplete];
+  if (about.some(mentionsSomeoneElse)) return manual;
   if (OTHER_PERSON_VALUE.test(normalizeForFuzzy(field.description))) return manual;
   const isLink = ['linkedin', 'github', 'portfolio'].includes(key);
   if (inSectionAboutSomeoneElse(field) || (!isLink && inHistorySection(field))) return manual;
@@ -322,25 +324,28 @@ function resolveIdentity(field) {
     KEYWORD_RULES.filter((r) => r.key === key).flatMap((r) => (r.filler || '').split(' '))
   );
   const understood = (w) => FILLER.has(w) || allowed.has(w);
-  if (precise) {
-    // The token vouches for a label we cannot read ("Prénom") and for help text
-    // after it, but not for a readable "Name of your last boss".
+  // Ids get the same scrutiny, apart from generated parts and form prefixes.
+  const codeWord = (w) => understood(w) || /\d/.test(w) || ['job', 'application', 'systemfield', 'form', 'user'].includes(w);
+  const plainId = (cue) => cue.keys.has(key) && cue.words.every(codeWord);
+  if (precise || (typed && coded.some(plainId))) {
+    // The token, or an input type with a matching name, vouches for a label we
+    // cannot read ("Prénom") and for help text after it, but not for a
+    // readable "Name of your last boss".
     for (const text of labels) {
       const clause = text.split(/[(.,:;\n\u2013\u2014]| - /).map(readIdentityCue).find((cue) => cue.keys.has(key));
       if (clause && !clause.words.every(understood)) return manual;
     }
-  } else {
-    // Without a precise token the wording itself must be fully understood.
-    const wording = labels.length ? visible.slice(0, labels.length) : visible;
-    if (!wording.every((cue) => cue.words.every(understood))) return manual;
-    // "Is this your email?"
-    if ((labels.length ? labels : [placeholder]).some((t) => YES_NO_LEAD.test(normalizeForFuzzy(t)))) return manual;
-    // "project_name" with no visible keyword: ids get the same scrutiny for the
-    // two generic keywords, ignoring generated parts and form prefixes.
-    const generic = ['fullName', 'location'].includes(key) && !seen;
-    const codeWord = (w) => understood(w) || /\d/.test(w) || ['job', 'application', 'systemfield', 'form', 'user'].includes(w);
-    if (generic && !coded.every((cue) => cue.words.every(codeWord))) return manual;
+    return { recognized: true, key };
   }
+  // Otherwise the wording itself must be fully understood. Only the keywords that
+  // have a single meaning may be followed by an aside, "(we only email you once)".
+  const asides = ['email', 'phone', 'linkedin', 'github'].includes(key) ? /\([^)]*\)/g : /$^/;
+  for (const text of labels.length ? labels : [placeholder]) {
+    if (!readIdentityCue(text.replace(asides, ' ')).words.every(understood)) return manual;
+    if (YES_NO_LEAD.test(normalizeForFuzzy(text))) return manual; // "Is this your email?"
+  }
+  // "project_name" with no visible keyword
+  if (['fullName', 'location'].includes(key) && !seen && !coded.every((cue) => cue.words.every(codeWord))) return manual;
   return { recognized: true, key };
 }
 
@@ -610,14 +615,14 @@ function eligibilityCuesAgree(field, key, country) {
 // unit, or a date from someone's employment history.
 const AVAILABILITY_WORDS = {
   notice_period: new Set(
-    `notice period what is are you your current currently do how much long need have must required
-    would to give with at from in the a an employer job role position week weeks`.split(/\s+/)
+    `notice period are current currently employed do how much long need must required would with
+    at from in employer company job role position week weeks`.split(/\s+/)
   ),
   start_date: new Set(
-    `start date starting when what is are you your can could would the a an earliest soonest
-    possible available availability to work working begin be able desired preferred expected
-    anticipated proposed ideal target this new role position job with us on for in if hired
-    offered selected successful mm dd yy yyyy`.split(/\s+/)
+    `start date starting when are can could would earliest soonest possible approximate potential
+    available availability work working begin be able desired preferred expected anticipated
+    proposed ideal target new role position job with on in hired offered selected successful
+    mm dd yy yyyy`.split(/\s+/)
   ),
 };
 // These make a start date about this application even inside a history section.
@@ -626,13 +631,12 @@ const FUTURE_START = /\b(?:earliest|soonest|availab\w+|desired|preferred|expecte
 function availabilityCuesAgree(field, key) {
   const cues = visibleCues(field);
   for (const { raw, text } of cues) {
-    const single = raw.replace(/^\s*if (?:hired|offered|selected|successful)\b[^,]*,/i, '');
+    const single = raw.replace(/^\s*if\b[^,]*,/i, '');
     if (/[/&,;+|]|\s[-\u2013\u2014]\s|\b(?:and|or)\b/i.test(single.replace(/\b[mdy]+(?:\/[mdy]+)+\b/gi, ''))) return false;
     if (YES_NO_LEAD.test(text)) return false;
-    if (isFiller(text)) continue;
     // Digits only appear in placeholders such as "e.g. 2 weeks".
-    const words = text.split(' ').filter((w) => !/^\d+$/.test(w) && !['e', 'g', 'eg', 'enter', 'please', 'provide', 'select', 'state'].includes(w));
-    if (!words.every((w) => AVAILABILITY_WORDS[key].has(w))) return false;
+    const known = (w) => AVAILABILITY_WORDS[key].has(w) || w === 'state' || isFiller(w);
+    if (!text.split(' ').every(known)) return false;
   }
   if (inSectionAboutSomeoneElse(field)) return false;
   const codes = [field.name, field.id].map(normalizeForFuzzy);

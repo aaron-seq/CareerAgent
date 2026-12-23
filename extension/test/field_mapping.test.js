@@ -305,3 +305,67 @@ test('the ordinary identity labels on supported forms still fill', () => {
     assert.equal(classifyField(field, CANDIDATE).kind, 'profile');
   }
 });
+
+test('harmless wording around an ordinary label does not cost the candidate the field', () => {
+  for (const [key, labels] of Object.entries({
+    firstName: ['First Name (as shown on ID)', 'Legal first name as it appears on your passport'],
+    lastName: ['Last Name (as shown on ID)'],
+    fullName: [
+      'Full name (as it appears on your resume)',
+      'Full legal name as it appears on your LinkedIn',
+      'Legal Name (First & Last)',
+      'Full name (first, last)',
+    ],
+    email: ['Email ID', 'E-Mail-Adresse', 'What is the best email to reach you at?', 'Current email address', 'Preferred email', 'Email address (we will use this to contact you)'],
+    phone: ['Current phone number', 'Mobile phone (incl. country code)', 'Phone number with area code'],
+    linkedin: [
+      'LinkedIn account',
+      'LinkedIn (full URL)',
+      'Please include your LinkedIn profile',
+      'LinkedIn Profile URL (please include https://)',
+    ],
+    github: ['GitHub account', 'GitHub link (if you have one)'],
+    location: [
+      'What city are you currently based in?',
+      'Which city do you currently live in?',
+      'City you reside in',
+      'Home city',
+    ],
+  })) {
+    for (const label of labels) assert.equal(mapFieldToProfileKey({ label }), key, label);
+  }
+});
+
+test('an aside or qualifier never hides whose, or which, value is wanted', () => {
+  for (const label of [
+    'Name as it appears on your reference letter',
+    'First name (your manager)',
+    'Email (and phone)',
+    'Signature (email)',
+    'How did you hear about us? (LinkedIn)',
+    'Location (where you want to work)',
+    'Website (where you found this job)',
+    'Name (in Chinese characters)',
+    'City you want to live in',
+    'Phone type',
+    'Country code',
+    'City, State',
+    'What city and state do you live in?',
+  ]) {
+    assertManual({ label });
+  }
+});
+
+test('a control whose type and name both say email needs no readable label', () => {
+  for (const name of ['email', '_systemfield_email']) {
+    assert.equal(mapFieldToProfileKey({ type: 'email', name, label: 'Correo electrónico' }), 'email', name);
+  }
+  assert.equal(mapFieldToProfileKey({ type: 'tel', name: 'phone', label: 'Telefonnummer' }), 'phone');
+  // One of the two is not enough, and neither outranks a cue we can read.
+  assertManual({ type: 'email', label: 'Correo electrónico' });
+  assertManual({ name: 'email', label: 'Correo electrónico' });
+  assertManual({ type: 'email', name: 'reference_email', label: 'Correo electrónico' });
+  assertManual({ type: 'email', name: 'email', label: 'Referee' });
+  assertManual({ type: 'email', name: 'email', label: 'Email of your last boss' });
+  assertManual({ type: 'email', name: 'phone', label: 'Kontakt' });
+});
