@@ -3602,6 +3602,9 @@ def _render_application_detail(board: dict, statuses: list):
 
 # Router
 render_sidebar()
+# Filled last, once this run was saved, but shown first: below a long page nobody
+# sees why their work is missing.
+workspace_notices = st.container()
 # Pipeline shows it beside the button that fixes it.
 if st.session_state.get("match_refresh_warning") and st.session_state.page != (
     "pipeline"
@@ -3631,7 +3634,8 @@ elif st.session_state.get("page") == "export":
 # A slot the chosen page does not have must not show up on a later visit.
 st.session_state.flash = []
 _persist_workspace()
-_render_workspace_notices()
+with workspace_notices:
+    _render_workspace_notices()
 
 if __name__ == "__main__":
     pass

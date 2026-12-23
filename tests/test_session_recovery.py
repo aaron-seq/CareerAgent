@@ -376,6 +376,11 @@ def test_new_browser_with_wrong_key_shows_recovery_error_and_retains_file(
         app = _app(storage)
         assert any("recovery failed" in warning.value for warning in app.warning)
         assert app.session_state["workspace_recovery_blocked"] is True
+        # Above the page: below it nobody sees why their work seems to be gone.
+        shown = [str(getattr(item, "value", "")) for item in app.main]
+        assert shown.index("Onboarding") > next(
+            place for place, text in enumerate(shown) if "recovery failed" in text
+        )
         assert app.session_state["found_contacts"] == {}
         assert (tmp_path / "workspace.json").read_bytes() == original
     finally:
