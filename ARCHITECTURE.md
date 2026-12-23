@@ -94,7 +94,7 @@ sequenceDiagram
     You->>App: Import jobs
     App->>Core: Fetch from the source
     Core->>DB: Add new jobs, update known ones
-    You->>App: Refresh matches
+    You->>App: Re-score matches
     Core->>DB: Mark duplicates, enrich, score
     DB-->>App: Ranked jobs with matched and missing skills
     You->>App: Prepare an application

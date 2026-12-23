@@ -26,7 +26,7 @@ them when no longer needed.
 4. Start the app. It upgrades a SQLite database by itself and first writes a
    private copy next to it, named `careeragent.backup-<revision>.db`. If the
    upgrade fails, the database keeps its previous content and the app says why.
-5. In **Pipeline**, refresh matches. Scores saved by an earlier version are
+5. In **Pipeline**, choose **Re-score matches**. Scores saved by an earlier version are
    withheld until you do.
 
 Delete the backup copy once you are satisfied; it holds the same data as the
