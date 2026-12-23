@@ -27,8 +27,9 @@ hidden or overwrote each other, and a second application was refused.
 
 ## Consequences
 
-- One city written in two ways, such as "Austin, TX" and "Austin, TX, USA", can
-  appear twice, and the app does not block a second application to it.
+- "Austin, TX" and "Austin, TX, USA" have different keys. The job is still listed
+  once, but a saved copy with the other spelling can get its own application.
+  A city named in two languages, such as Munich and München, is listed twice.
 - Two openings with the same title in the same place still count as one job
   ([#75](https://github.com/aaron-seq/CareerAgent/issues/75)).
 - Any later change to these keys needs a migration that recomputes them, so the
