@@ -72,17 +72,23 @@ def _saved_session(tmp_path, names):
     return app
 
 
-def test_restored_cv_warning_is_shown_once(temp_db, tmp_path):
+def test_a_restored_cv_needs_no_warning(temp_db, tmp_path):
+    """Pipeline marks outdated scores itself; see test_app_pipeline_jobs.py."""
     app = _saved_session(tmp_path, ["Older CV", "Active CV"])
-    assert _says(app, "Your saved CV is restored")
+    assert app.session_state["cv_profile"].name == "Active CV"
+    assert not app.warning
+
+
+def test_a_restore_notice_is_shown_once(temp_db, tmp_path):
+    storage = LocalStorage(str(tmp_path / "storage"))
+    facade.save_workspace(storage, {"cv_id": 999, "page": "pipeline"})
+    app = AppTest.from_file(APP, default_timeout=30)
+    app.session_state["storage"] = storage
+    app.run()
+    assert not app.exception
+    assert _says(app, "The last active CV is no longer in the database")
     _go(app, "discovery")
-    assert not _says(app, "Your saved CV is restored")
-
-
-def test_restored_cv_warning_needs_another_cv_to_be_true(temp_db, tmp_path):
-    app = _saved_session(tmp_path, ["Only CV"])
-    assert app.session_state["cv_profile"].name == "Only CV"
-    assert not _says(app, "Your saved CV is restored")
+    assert not _says(app, "The last active CV is no longer in the database")
 
 
 # -- Application details ---------------------------------------------------- #
@@ -374,7 +380,7 @@ def test_job_board_failures_never_show_the_request(
     ("page", "function"),
     [
         ("pipeline", "due_followups"),
-        ("pipeline", "top_jobs"),
+        ("pipeline", "search_jobs"),
         ("pipeline", "pipeline_board"),
         ("export", "digest_markdown"),
     ],

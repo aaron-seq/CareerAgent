@@ -9,7 +9,7 @@ from core import facade
 from core.db import get_session
 from core.db.repository import JobRepository
 from core.llm import LocalLLMClient
-from core.models import CVProfile, EmailDraft, JobPosting
+from core.models import CVProfile, EmailDraft, JobPosting, PersonalizationPlan
 from core.storage import LocalStorage
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
@@ -52,7 +52,10 @@ def _draft_studio(tmp_path, **state):
             JobPosting(title="Engineer", company="Beta"),
         ],
         current_draft=EmailDraft(
-            subject="Alpha subject", body="Alpha body", company="Alpha"
+            subject="Alpha subject",
+            body="Alpha body",
+            company="Alpha",
+            personalization_plan=PersonalizationPlan(),  # as AI drafts have
         ),
         **state,
     )
@@ -266,8 +269,11 @@ def test_pipeline_prepares_api_job_and_tailors_without_a_model(temp_db, tmp_path
     app = _app(
         tmp_path, "pipeline", cv_profile=CVProfile(name="Candidate", skills=["Python"])
     )
-    assert any("remoteok" in caption.value for caption in app.caption)
-    assert any("RemoteOK" in caption.value for caption in app.caption)
+    captions = [caption.value for caption in app.caption]
+    assert "Source: RemoteOK" in captions  # the board's name, as in the filter
+    assert any(
+        "RemoteOK" in caption for caption in captions if "Source:" not in caption
+    )
     app.button(key=f"prepare_{job_id}").click().run()
     assert not app.exception
     assert app.session_state["page"] == "draft"

@@ -255,11 +255,6 @@ def restore_workspace(storage: LocalStorage) -> dict[str, Any] | None:
         },
         "page": snapshot.page,
     }
-    if cv is not None:
-        state["match_refresh_warning"] = (
-            "Your saved CV is restored. Choose Re-score matches in Pipeline before relying "
-            "on scores; saved job scores may have been calculated for another CV."
-        )
     if snapshot.preferences is not None:
         state["preferences"] = snapshot.preferences.model_dump()
     return {"state": state, "notices": list(dict.fromkeys(notices))}

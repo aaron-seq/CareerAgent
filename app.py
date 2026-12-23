@@ -229,7 +229,7 @@ def _use_profile(profile: CVProfile, cv_id: int | None = None) -> None:
     except Exception:
         st.session_state.match_refresh_warning = (
             "Your CV is ready, but job matches could not be updated. Choose "
-            "Re-score matches in Pipeline before relying on the displayed scores."
+            "Re-score matches in Pipeline to score them."
         )
 
 
@@ -403,7 +403,35 @@ _KEPT_WIDGETS = (
     "jd_company",
     "outreach_postal_address",
 )
-for kept in _KEPT_WIDGETS:
+# Pipeline filters and the values that filter nothing. Saved preferences are not
+# applied: they describe a search, and would hide jobs without saying so.
+JOBS_PAGE = 25
+_JOB_FILTERS = {
+    "filter_query": "",
+    "filter_location": "",
+    "filter_source": "",
+    "filter_min_score": 0,
+    "filter_remote": False,
+    "filter_ghosts": False,
+    "filter_visa": False,
+    "filter_level": "Any",
+}
+
+
+def _clear_job_filters() -> None:
+    for key, empty in _JOB_FILTERS.items():
+        st.session_state[key] = empty
+    st.session_state.jobs_shown = JOBS_PAGE
+
+
+def _show_more_jobs() -> None:
+    st.session_state.jobs_shown += JOBS_PAGE
+
+
+st.session_state.setdefault("jobs_shown", JOBS_PAGE)
+for name, empty in _JOB_FILTERS.items():
+    st.session_state.setdefault(name, empty)
+for kept in (*_KEPT_WIDGETS, *_JOB_FILTERS):
     if kept in st.session_state:
         st.session_state[kept] = st.session_state[kept]
 
@@ -422,11 +450,7 @@ if not st.session_state.get("workspace_recovery_attempted"):
     try:
         recovered = facade.restore_workspace(st.session_state.storage)
         if recovered is not None:
-            # Said once: it describes this restore, not the rest of the session.
-            # Saved scores can only be another CV's when there is another CV.
-            stale_scores = recovered["state"].pop("match_refresh_warning", None)
-            if stale_scores and facade.saved_cv_count() > 1:
-                _flash(stale_scores, "warning")
+            # Said once: they describe this restore, not the rest of the session.
             for notice in recovered["notices"]:
                 _flash(notice, "warning")
             for name, value in recovered["state"].items():
@@ -2770,8 +2794,9 @@ def page_export():
     )
     digest_limit = st.slider("Jobs in digest", 5, 25, 10)
     try:
-        digest_md = facade.digest_markdown(limit=digest_limit)
-        digest_feed = facade.digest_rss(limit=digest_limit)
+        cv = st.session_state.cv_profile
+        digest_md = facade.digest_markdown(limit=digest_limit, cv=cv)
+        digest_feed = facade.digest_rss(limit=digest_limit, cv=cv)
     except Exception as exc:
         _log_failure("Building the digest", exc)
         digest_md = digest_feed = None
@@ -2906,6 +2931,228 @@ def _render_followups():
             )
 
 
+def _render_job_filters(sources: list[str]) -> None:
+    """The filter controls. Their values are read from session state."""
+    f1, f2, f3 = st.columns(3)
+    f1.text_input(
+        "Search text",
+        key="filter_query",
+        placeholder="python backend",
+        help="Finds jobs whose title, company or description contains every word. "
+        "It does not change the match score.",
+    )
+    f2.text_input(
+        "Location",
+        key="filter_location",
+        placeholder="Berlin",
+        help="Finds every word in the job's location. 'remote' also finds jobs "
+        "marked as remote.",
+    )
+    selected = st.session_state.filter_source
+    f3.selectbox(
+        "Source",
+        ["", *sorted({*sources, *([selected] if selected else [])})],
+        format_func=lambda name: facade.provider_label(name) or "Any source",
+        key="filter_source",
+    )
+
+    try:
+        status = facade.data_status()
+    except Exception:
+        status = {"visa_dataset_loaded": False, "semantic_embeddings": False}
+
+    with st.expander("More filters"):
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            st.slider(
+                "Minimum match score",
+                0,
+                100,
+                key="filter_min_score",
+                disabled=not st.session_state.cv_profile,
+                help="Needs an active CV, because scores compare a job with it.",
+            )
+            st.checkbox("Remote only", key="filter_remote")
+        with f2:
+            st.checkbox(
+                "Hide likely ghost jobs",
+                key="filter_ghosts",
+                help="Ghost jobs are stale or vague postings that may not really "
+                "be hiring. This hides the riskiest ones.",
+            )
+            # Only offer the visa filter when a real sponsor register is
+            # loaded. Without one we have no basis to say an employer does or
+            # does not sponsor, and guessing would be worse than not offering.
+            visa_loaded = status.get("visa_dataset_loaded", False)
+            st.checkbox(
+                "Visa sponsors only",
+                key="filter_visa",
+                disabled=not visa_loaded,
+                help=(
+                    f"{status.get('visa_employer_count', 0):,} employers loaded."
+                    if visa_loaded
+                    else "Off until a sponsor register is installed. To install "
+                    "the UK one, run `python -m scripts.fetch_datasets --uk`."
+                ),
+            )
+        with f3:
+            st.radio("Level", ["Any", "New grad", "Internship"], key="filter_level")
+
+        if not visa_loaded:
+            st.caption(
+                "Visa sponsorship is unknown for these jobs: it has to come from "
+                "an official register, and none is installed."
+            )
+        if not status.get("semantic_embeddings", False):
+            st.caption(
+                "Matching compares words, not meaning, so a job that uses other "
+                "terms for your skills can score lower than it should."
+            )
+
+
+def _render_score_status(cv: CVProfile | None, found: dict | None) -> None:
+    """At most one notice about scores, next to the action that fixes them."""
+    stale = found["stale_scores"] if found else 0
+    if cv is None:
+        if found and found["available"]:
+            st.info(
+                "No CV is active, so jobs are listed newest first without match "
+                "scores. Add or restore your CV in Onboarding to score them."
+            )
+        return
+    if stale:
+        jobs = "1 job has" if stale == 1 else f"{stale} jobs have"
+        hidden = (
+            " Your minimum match score keeps them hidden."
+            if st.session_state.filter_min_score
+            else ""
+        )
+        st.warning(
+            f"{jobs} no current match score: your CV, the posting or the scoring "
+            f"method changed.{hidden} Choose Re-score matches to update."
+        )
+    elif st.session_state.get("match_refresh_warning"):
+        st.warning(st.session_state.match_refresh_warning)
+    if st.button("Re-score matches"):
+        with st.spinner("Scoring jobs against your CV..."):
+            try:
+                facade.refresh_matches(cv)
+            except Exception as exc:
+                _log_failure("Re-scoring matches", exc)
+                st.error(
+                    "Matches could not be refreshed. Check database access and try again."
+                )
+            else:
+                st.session_state.match_refresh_warning = None
+                _flash("Matches refreshed.", slot="matches")
+                _rerun()
+
+
+def _render_job_matches() -> None:
+    """Stored jobs, best current match first, with filters."""
+    st.subheader("Top matches")
+    _render_flash("matches")
+
+    cv = st.session_state.cv_profile
+    chosen = {key: st.session_state[key] for key in _JOB_FILTERS}
+    found = None
+    try:
+        found = facade.search_jobs(
+            limit=st.session_state.jobs_shown,
+            min_score=float(chosen["filter_min_score"]) if cv else 0.0,
+            remote_only=chosen["filter_remote"],
+            max_ghost_score=0.6 if chosen["filter_ghosts"] else None,
+            new_grad_only=chosen["filter_level"] == "New grad",
+            internships_only=chosen["filter_level"] == "Internship",
+            sponsors_visa_only=chosen["filter_visa"],
+            cv=cv,
+            query=chosen["filter_query"],
+            location=chosen["filter_location"],
+            source=chosen["filter_source"],
+        )
+    except Exception as exc:
+        _log_failure("Loading jobs", exc)
+
+    _render_score_status(cv, found)
+    _render_job_filters(found["sources"] if found else [])
+    if chosen != _JOB_FILTERS:
+        st.button("Clear filters", on_click=_clear_job_filters)
+
+    if found is None:
+        st.error(
+            "Jobs could not be loaded. Check database access, then reload the page."
+        )
+        return
+    if not found["available"]:
+        st.info("No jobs saved yet. Find some in Job Discovery.")
+        return
+    if not found["total"]:
+        st.info(
+            "No saved job matches these filters. Change them, or choose Clear filters."
+        )
+    st.caption(
+        f"Showing {len(found['jobs'])} of {found['total']} matching "
+        f"job{'' if found['total'] == 1 else 's'} ({found['available']} saved)"
+    )
+    for job in found["jobs"]:
+        outdated = cv is not None and job["score_stale"]
+        if job["score"] is not None:
+            score = f"{job['score']:.0f}%"
+        else:
+            score = "needs re-score" if outdated else "unscored"
+        with st.expander(f"[{score}] {job['title']} - {job['company']}"):
+            st.write(f"**Location:** {job['location'] or 'N/A'}")
+            if job.get("source"):
+                st.caption(f"Source: {facade.provider_label(job['source'])}")
+            if job.get("attribution"):
+                st.caption(job["attribution"])
+            if job["salary_min"]:
+                st.write(f"**Salary:** {int(job['salary_min']):,}+")
+
+            # Company + risk signals from enrichment.
+            signals = []
+            if job.get("sponsors_visa"):
+                signals.append("Visa sponsor")
+            if job.get("glassdoor_rating"):
+                signals.append(f"Glassdoor {job['glassdoor_rating']}")
+            if job.get("had_layoffs"):
+                signals.append("Recent layoffs")
+            if signals:
+                st.caption(" · ".join(signals))
+            if job.get("ghost_score") and job["ghost_score"] > 0.6:
+                st.warning(
+                    f"Possible ghost job (risk {job['ghost_score']:.0%}) - "
+                    "stale or vague posting."
+                )
+
+            if outdated:
+                st.caption(f"No current score. {job['score_stale_reason']}")
+            if job["match_note"]:
+                st.caption(job["match_note"])
+            if job["matched"]:
+                st.success("Matched: " + ", ".join(job["matched"][:12]))
+            if job["missing"]:
+                st.warning("Missing: " + ", ".join(job["missing"][:12]))
+            _render_apply_target(job["id"], "View posting")
+            if st.button("Add to pipeline", key=f"track_{job['id']}"):
+                res = facade.add_to_pipeline(job["id"], st.session_state.cv_id)
+                if res["ok"]:
+                    _flash("Added to pipeline (Saved).", slot=f"job_{job['id']}")
+                    _rerun()
+                else:
+                    st.warning(res["error"])
+            _render_flash(f"job_{job['id']}")
+            st.button(
+                "Prepare application",
+                key=f"prepare_{job['id']}",
+                on_click=_prepare_application,
+                args=(job["id"],),
+            )
+
+    if len(found["jobs"]) < found["total"]:
+        st.button("Show more", on_click=_show_more_jobs)
+
+
 def page_pipeline():
     """Pipeline screen - API-first ingestion, scored matches, and tracking."""
     st.title("Pipeline")
@@ -2981,134 +3228,8 @@ def page_pipeline():
                         "import again."
                     )
 
-    if st.session_state.cv_profile and st.button("Re-score matches"):
-        with st.spinner("Dedup + score against your CV..."):
-            try:
-                facade.refresh_matches(st.session_state.cv_profile)
-                st.session_state.match_refresh_warning = None
-                _flash("Matches refreshed.", slot="matches")
-                _rerun()
-            except Exception:
-                st.error(
-                    "Matches could not be refreshed. Check database access and try again."
-                )
-
     st.divider()
-
-    # --- Scored matches, with filters --- #
-    st.subheader("Top matches")
-    _render_flash("matches")
-
-    try:
-        status = facade.data_status()
-    except Exception:
-        status = {"visa_dataset_loaded": False, "semantic_embeddings": False}
-
-    with st.expander("Filters"):
-        f1, f2, f3 = st.columns(3)
-        with f1:
-            min_score = st.slider("Minimum match score", 0, 100, 0)
-            remote_only = st.checkbox("Remote only")
-        with f2:
-            hide_ghosts = st.checkbox(
-                "Hide likely ghost jobs",
-                help="Ghost jobs are stale or vague postings that may not really "
-                "be hiring. This hides the riskiest ones.",
-            )
-            # Only offer the visa filter when a real sponsor register is
-            # loaded. Without one we have no basis to say an employer does or
-            # does not sponsor, and guessing would be worse than not offering.
-            visa_loaded = status.get("visa_dataset_loaded", False)
-            sponsors_visa_only = st.checkbox(
-                "Visa sponsors only",
-                disabled=not visa_loaded,
-                help=(
-                    f"{status.get('visa_employer_count', 0):,} employers loaded."
-                    if visa_loaded
-                    else "Off until a sponsor register is installed. To install "
-                    "the UK one, run `python -m scripts.fetch_datasets --uk`."
-                ),
-            )
-        with f3:
-            level = st.radio(
-                "Level", ["Any", "New grad", "Internship"], horizontal=False
-            )
-
-        if not visa_loaded:
-            st.caption(
-                "Visa sponsorship is unknown for these jobs: it has to come from "
-                "an official register, and none is installed."
-            )
-        if not status.get("semantic_embeddings", False):
-            st.caption(
-                "Matching compares words, not meaning, so a job that uses other "
-                "terms for your skills can score lower than it should."
-            )
-
-    try:
-        jobs = facade.top_jobs(
-            limit=25,
-            min_score=float(min_score),
-            remote_only=remote_only,
-            max_ghost_score=0.6 if hide_ghosts else None,
-            new_grad_only=(level == "New grad"),
-            internships_only=(level == "Internship"),
-            sponsors_visa_only=sponsors_visa_only,
-        )
-    except Exception as exc:
-        _log_failure("Loading jobs", exc)
-        jobs = None
-        st.error("Jobs could not be loaded. Check database access.")
-
-    if jobs == []:
-        st.info("No jobs to show. Find some in Job Discovery, or relax the filters.")
-    for job in jobs or []:
-        score = f"{job['score']:.0f}%" if job["score"] is not None else "unscored"
-        with st.expander(f"[{score}] {job['title']} - {job['company']}"):
-            st.write(f"**Location:** {job['location'] or 'N/A'}")
-            if job.get("source"):
-                st.caption(f"Source: {job['source']}")
-            if job.get("attribution"):
-                st.caption(job["attribution"])
-            if job["salary_min"]:
-                st.write(f"**Salary:** {int(job['salary_min']):,}+")
-
-            # Company + risk signals from enrichment.
-            signals = []
-            if job.get("sponsors_visa"):
-                signals.append("Visa sponsor")
-            if job.get("glassdoor_rating"):
-                signals.append(f"Glassdoor {job['glassdoor_rating']}")
-            if job.get("had_layoffs"):
-                signals.append("Recent layoffs")
-            if signals:
-                st.caption(" · ".join(signals))
-            if job.get("ghost_score") and job["ghost_score"] > 0.6:
-                st.warning(
-                    f"Possible ghost job (risk {job['ghost_score']:.0%}) - "
-                    "stale or vague posting."
-                )
-
-            if job["matched"]:
-                st.success("Matched: " + ", ".join(job["matched"][:12]))
-            if job["missing"]:
-                st.warning("Missing: " + ", ".join(job["missing"][:12]))
-            _render_apply_target(job["id"], "View posting")
-            if st.button("Add to pipeline", key=f"track_{job['id']}"):
-                res = facade.add_to_pipeline(job["id"], st.session_state.cv_id)
-                if res["ok"]:
-                    _flash("Added to pipeline (Saved).", slot=f"job_{job['id']}")
-                    _rerun()
-                else:
-                    st.warning(res["error"])
-            _render_flash(f"job_{job['id']}")
-            st.button(
-                "Prepare application",
-                key=f"prepare_{job['id']}",
-                on_click=_prepare_application,
-                args=(job["id"],),
-            )
-
+    _render_job_matches()
     st.divider()
 
     # --- Kanban board + funnel --- #
@@ -3320,7 +3441,10 @@ def _render_application_detail(board: dict, statuses: list):
 
 # Router
 render_sidebar()
-if st.session_state.get("match_refresh_warning"):
+# Pipeline shows it beside the button that fixes it.
+if st.session_state.get("match_refresh_warning") and st.session_state.page != (
+    "pipeline"
+):
     st.warning(st.session_state.match_refresh_warning)
 _render_flash()
 if st.session_state.get("pending_notes") and st.session_state.page != "pipeline":
