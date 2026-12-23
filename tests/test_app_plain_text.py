@@ -123,3 +123,28 @@ def test_a_title_cannot_start_a_list_or_a_heading(title, escaped):
 def test_ordinary_titles_get_no_backslash():
     for title in ("Engineer - Remote", "3D Artist", "2.5D Artist", "C++ / C# Lead"):
         assert plain(title) == title
+
+
+def test_the_same_job_in_two_places_can_be_told_apart(temp_db, tmp_path):
+    places = ("US, CA, Santa Clara", "US, CA, San Francisco")
+    for number, place in enumerate(places):
+        job = JobPosting(
+            title="Chip Engineer", company="Acme", location=place, description="Python"
+        )
+        with get_session() as session:
+            row = JobRepository(session).upsert(
+                job, source="manual", source_id=str(number)
+            )
+            session.flush()
+            job_id = row.id
+        facade.add_to_pipeline(job_id)
+    app = AppTest.from_file(APP, default_timeout=30)
+    app.session_state["page"] = "pipeline"
+    app.session_state["storage"] = LocalStorage(str(tmp_path / "storage"))
+    app.run()
+    assert not app.exception
+    options = app.selectbox(key="application_detail").options
+    captions = [item.value for item in app.caption]
+    for place in places:
+        assert any(place in option for option in options)
+        assert any("Acme" in value and place in value for value in captions)
