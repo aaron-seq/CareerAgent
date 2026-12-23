@@ -18,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED = ((3, 11), (3, 12), (3, 13))
+# Fixed Soup Sieve releases exclude 3.11.0-3.11.4 (requirements/locks/README.md).
+MINIMUM = (3, 11, 5)
 
 
 def install_args(
@@ -39,11 +41,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     version = (sys.version_info.major, sys.version_info.minor)
-    if version not in SUPPORTED:
+    if version not in SUPPORTED or tuple(sys.version_info[:3]) < MINIMUM:
         print(
-            f"CareerAgent needs Python 3.11, 3.12 or 3.13; this is "
-            f"{version[0]}.{version[1]}. Run this command with a supported one, "
-            "for example: python3.12 -m scripts.setup",
+            "CareerAgent needs Python 3.11.5 or newer, 3.12 or 3.13; this is "
+            f"{'.'.join(str(part) for part in sys.version_info[:3])}. Run this "
+            "command with a supported one, for example: "
+            "python3.12 -m scripts.setup",
             file=sys.stderr,
         )
         return 1
@@ -69,12 +72,14 @@ def main(argv: list[str] | None = None) -> int:
 
     install = install_args(version, platform.system(), platform.machine(), args.runtime)
     print(f"Installing from {install[-1]}", flush=True)
-    done = subprocess.run(
-        [str(python), "-m", "pip", "install", *install], cwd=ROOT, check=False
-    )
-    if done.returncode:
-        print("Installation failed; see the pip output above.", file=sys.stderr)
-        return done.returncode
+    # Early 3.11 and 3.12 releases bundle a pip that cannot read the locks.
+    for arguments in (["pip>=24"], install):
+        done = subprocess.run(
+            [str(python), "-m", "pip", "install", *arguments], cwd=ROOT, check=False
+        )
+        if done.returncode:
+            print("Installation failed; see the pip output above.", file=sys.stderr)
+            return done.returncode
 
     activate = (
         ".venv\\Scripts\\Activate.ps1" if windows else "source .venv/bin/activate"

@@ -1,7 +1,7 @@
 """The one-command setup picks a reviewed lock where one exists."""
 
 import subprocess
-from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 
@@ -28,12 +28,23 @@ def test_platforms_without_a_reviewed_lock_resolve_requirements(system, machine)
     assert (setup.ROOT / args[-1]).name == "requirements-test.txt"
 
 
-def test_unsupported_python_stops_before_creating_anything(monkeypatch, capsys):
-    monkeypatch.setattr(setup.sys, "version_info", SimpleNamespace(major=3, minor=10))
+class _Version(NamedTuple):
+    major: int
+    minor: int
+    micro: int
+
+
+@pytest.mark.parametrize("version", [(3, 10, 14), (3, 11, 4), (3, 14, 0)])
+def test_unsupported_python_stops_before_creating_anything(
+    version, monkeypatch, capsys
+):
+    monkeypatch.setattr(setup.sys, "version_info", _Version(*version))
     monkeypatch.setattr(setup.venv, "create", lambda *a, **k: pytest.fail("created"))
 
     assert setup.main([]) == 1
-    assert "3.11, 3.12 or 3.13" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "needs Python 3.11.5 or newer" in message
+    assert ".".join(map(str, version)) in message
 
 
 def test_existing_environment_for_another_python_is_kept(monkeypatch, tmp_path, capsys):
