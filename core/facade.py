@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlmodel import col, select
 
-from .alerting import build_digest
+from .alerting import Digest, build_digest
 from .analytics import compute_funnel, generate_interview_questions
 from .apply import answer_preview, build_answers, resolve_apply_url, resume_attachment
 from .candidate import CandidateProfile, compute_completeness
@@ -64,7 +64,14 @@ from .ingestion import (
     TheMuseSource,
     WorkableSource,
 )
-from .matching import DedupService, ScoringService, get_embedder
+from .matching import (
+    DedupService,
+    ScoringService,
+    cv_fingerprint,
+    get_embedder,
+    rank_jobs,
+    stale_scores,
+)
 from .models import ContactCandidate, CVProfile, EmailDraft, JobPosting
 from .normalize import (
     compute_dedup_key,
@@ -557,8 +564,14 @@ def top_jobs(
     new_grad_only: bool = False,
     internships_only: bool = False,
     sponsors_visa_only: bool = False,
+    cv: CVProfile | None = None,
 ) -> list[dict[str, Any]]:
-    """Non-duplicate jobs, best match first, with optional filters applied."""
+    """Non-duplicate jobs, best match first, with optional filters applied.
+
+    Pass the active ``cv``: stored scores are shared by every session, so only
+    those computed from this CV and the current posting are shown, filtered or
+    ranked. Any other score is withheld and flagged ``score_stale``.
+    """
     with get_session() as session:
         rows = JobRepository(session).list(include_duplicates=False)
 
@@ -578,8 +591,6 @@ def top_jobs(
                 if normalize_company_name(r.company_name or "") not in blacklisted
             ]
 
-        if min_score:
-            rows = filter_by_min_score(rows, min_score)
         if remote_only:
             rows = filter_remote(rows)
         if max_ghost_score is not None:
@@ -602,15 +613,25 @@ def top_jobs(
                 and getattr(companies.get(r.company_id), "sponsors_visa", False)
             ]
 
-        rows.sort(key=lambda r: r.match_score or 0, reverse=True)
+        stale = stale_scores(rows, cv_fingerprint(cv) if cv else None)
+        if min_score:
+            rows = filter_by_min_score(
+                [r for r in rows if r.id not in stale], min_score
+            )
+
         return [
-            _job_to_dict(r, companies.get(r.company_id) if r.company_id else None)
-            for r in rows[:limit]
+            _job_to_dict(
+                r,
+                companies.get(r.company_id) if r.company_id else None,
+                stale.get(r.id),
+            )
+            for r in rank_jobs(rows, stale)[:limit]
         ]
 
 
-def _job_to_dict(row, company=None) -> dict[str, Any]:
-    explanation = row.match_explanation or {}
+def _job_to_dict(row, company=None, stale_reason: str | None = None) -> dict[str, Any]:
+    """A job card. A stale score is withheld, so no caller can show it as current."""
+    explanation = {} if stale_reason else row.match_explanation or {}
     return {
         "id": row.id,
         "title": row.title,
@@ -621,7 +642,9 @@ def _job_to_dict(row, company=None) -> dict[str, Any]:
         "source_id": row.source_id,
         "attribution": attribution_notice(row.source),
         "remote": row.remote,
-        "score": row.match_score,
+        "score": None if stale_reason else row.match_score,
+        "score_stale": stale_reason is not None,
+        "score_stale_reason": stale_reason,
         "matched": explanation.get("matched_keywords", []),
         "missing": explanation.get("missing_keywords", []),
         "salary_min": row.salary_min,
@@ -883,17 +906,21 @@ def funnel() -> dict[str, Any]:
         }
 
 
-def digest_markdown(limit: int = 10) -> str:
+def _digest(cv: CVProfile | None, limit: int) -> Digest:
     with get_session() as session:
         rows = JobRepository(session).list(include_duplicates=False)
-        return build_digest(rows, limit=limit).to_markdown()
+        stale = stale_scores(rows, cv_fingerprint(cv) if cv else None)
+        return build_digest(rows, limit=limit, stale=stale)
 
 
-def digest_rss(limit: int = 10) -> str:
+def digest_markdown(limit: int = 10, cv: CVProfile | None = None) -> str:
+    """Top jobs as Markdown; only scores current for ``cv`` are quoted."""
+    return _digest(cv, limit).to_markdown()
+
+
+def digest_rss(limit: int = 10, cv: CVProfile | None = None) -> str:
     """The same digest as an RSS feed (for feed readers / static hosting)."""
-    with get_session() as session:
-        rows = JobRepository(session).list(include_duplicates=False)
-        return build_digest(rows, limit=limit).to_rss()
+    return _digest(cv, limit).to_rss()
 
 
 def interview_questions(job: JobPosting, limit: int = 10) -> list[str]:

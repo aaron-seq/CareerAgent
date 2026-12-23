@@ -20,6 +20,10 @@ from rapidfuzz import fuzz
 from ..models import CVProfile, JobPosting
 from .embeddings import Embedder, cosine_similarity, get_embedder, tokenize
 
+# Stored with every score. Bump it whenever the same CV and posting would score
+# or explain differently, so earlier results read as out of date.
+SCORING_VERSION = 1
+
 # Weighting of the two signals in the final score.
 _SEMANTIC_WEIGHT = 0.6
 _KEYWORD_WEIGHT = 0.4
