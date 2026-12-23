@@ -170,6 +170,23 @@ def test_uploaded_cv_temporary_file_is_removed_after_failure(monkeypatch):
     assert paths and not paths[0].exists()
 
 
+def test_unreadable_pdf_does_not_put_its_content_in_the_log(tmp_path, caplog):
+    """PDF libraries quote the damaged part, which can be the author's details."""
+    path = tmp_path / "cv.pdf"
+    path.write_bytes(
+        b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+        b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
+        b"3 0 obj\n<< /Author (Sam Example sam@example.com) /Title >>\nendobj\n"
+        b"trailer\n<< /Size 4 /Root 1 0 R /Info 3 0 R >>\n%%EOF"
+    )
+    parser = CVParser(Mock())
+    with pytest.raises(ValueError, match="Could not extract text"):
+        parser._extract_text_from_pdf(str(path))
+    parser._extract_hyperlinks_from_pdf(str(path))
+    assert "extraction failed" in caplog.text
+    assert "Sam Example" not in caplog.text
+
+
 def test_partly_written_cv_upload_is_removed(tmp_path, monkeypatch, disk_full):
     """The upload is a readable CV; a full disk must not leave part of it."""
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
