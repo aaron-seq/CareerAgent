@@ -334,7 +334,9 @@ class CloudLLMClient(LocalLLMClient):
                 return result["choices"][0]["message"]["content"].strip()
             if response.status_code == 401:
                 raise Exception("API key rejected. Check GROQ_API_KEY in .env.")
-            if response.status_code == 404:
+            if response.status_code == 404 or (
+                response.status_code == 400 and "model_decommissioned" in response.text
+            ):
                 raise Exception(
                     f"Model '{self.model}' not available on this endpoint. "
                     "Cloud providers retire models; pick a current one."

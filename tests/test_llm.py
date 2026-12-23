@@ -225,8 +225,18 @@ class TestCloudModelDrift:
             client.generate_text("prompt")
         return str(caught.value)
 
-    def test_retired_model_error_lists_current_chat_models(self, post, get):
-        post.return_value = Mock(status_code=404, text="not found")
+    @pytest.mark.parametrize(
+        "status, body",
+        [
+            (404, "not found"),
+            # What Groq answers once a retired model has been shut down.
+            (400, '{"error": {"code": "model_decommissioned"}}'),
+        ],
+    )
+    def test_retired_model_error_lists_current_chat_models(
+        self, post, get, status, body
+    ):
+        post.return_value = Mock(status_code=status, text=body)
         ids = [
             "whisper-large-v3",
             "openai/gpt-oss-safeguard-20b",
