@@ -70,6 +70,27 @@ def test_manual_job_save_updates_existing_posting_and_bridges_pipeline(temp_db, 
     assert facade.add_to_pipeline(job_id)["ok"]
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("San Jose, CA", "San Jose, Costa Rica"),
+        ("US, CA, Santa Clara", "US, CA, San Francisco"),
+        ("東京", "大阪"),
+    ],
+)
+def test_pasted_jobs_in_two_places_do_not_overwrite_each_other(temp_db, first, second):
+    ids = [
+        facade.persist_manual_job(
+            JobPosting(
+                title="Engineer", company="Acme", location=place, description=place
+            )
+        )
+        for place in (first, second)
+    ]
+    assert ids[0] != ids[1]
+    assert [facade.job_for_drafting(i).description for i in ids] == [first, second]
+
+
 def test_older_saved_profiles_are_reachable_in_a_stable_order(temp_db, monkeypatch):
     """Issue #72: everything past the newest 20 was unreachable."""
     ids = [facade.persist_cv(CVProfile(name=f"CV {i}")) for i in range(45)]

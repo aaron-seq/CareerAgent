@@ -148,7 +148,9 @@ def normalize_location(location: str | None) -> str:
         return " ".join(["remote", *words])
     # Keep only the first locality token group (city) to be forgiving of
     # "San Francisco, CA, USA" vs "San Francisco".
-    return " ".join(_clean(location or "").split()[:2])
+    location = location or ""
+    text = _fold(location) if _OTHER_SCRIPT.search(location) else _clean(location)
+    return " ".join(text.split()[:2])
 
 
 def location_scope(location: str | None) -> tuple[bool, tuple[str, ...]]:

@@ -211,12 +211,12 @@ def _database_before_remote_regions(db: Path, cfg: Config) -> None:
         (3, "lever", "a3", "Remote", key),
         (4, "lever", "a4", "Berlin, Germany", "engineer|acme|berlin germany"),
         (5, "lever", "a5", None, "engineer|acme|"),
-        # Pasted without a URL: the key is also the id. One of them was pasted
-        # with a URL, and one id only looks like the key of another job.
+        # Pasted without a URL: the key was also the id, which is dropped. One of
+        # them has a URL as its id, and one id only looks like a key.
         (6, "manual", key, "Remote - US", key),
         (7, "manual", "https://example.com/7", "Remote - US", key),
         (8, "lever", key, "Remote - UK", key),
-        # Both are plain "remote" now, so only one can have the id.
+        # Both are plain "remote" now.
         (
             9,
             "manual",
@@ -265,11 +265,11 @@ _JOB_KEYS = {
     3: ("engineer|acme|remote", "a3"),
     4: ("engineer|acme|berlin germany", "a4"),
     5: ("engineer|acme|", "a5"),
-    6: ("engineer|acme|remote us", "engineer|acme|remote us"),
+    6: ("engineer|acme|remote us", None),
     7: ("engineer|acme|remote us", "https://example.com/7"),
     8: ("engineer|acme|remote uk", "engineer|acme|remote"),
-    9: ("engineer|acme|remote", "engineer|acme|remote"),
-    10: ("engineer|acme|remote", "engineer|acme|worldwide"),
+    9: ("engineer|acme|remote", None),
+    10: ("engineer|acme|remote", None),
 }
 _APPLICATION_KEYS = {
     1: "engineer|acme|remote us",
@@ -309,7 +309,11 @@ def test_applications_follow_their_job_to_the_region_keys(monkeypatch, tmp_path)
     assert (_job_keys(db), _application_keys(db)) == (_JOB_KEYS, _APPLICATION_KEYS)
 
     command.downgrade(cfg, "5d2f8a4c7b16")
-    assert (_job_keys(db), _application_keys(db)) == (jobs, applications)
+    ids_dropped = {
+        row_id: (key, None if source_id == key and row_id != 8 else source_id)
+        for row_id, (key, source_id) in jobs.items()
+    }
+    assert (_job_keys(db), _application_keys(db)) == (ids_dropped, applications)
 
 
 def test_region_key_downgrade_keeps_applications_that_would_collide(
@@ -325,7 +329,6 @@ def test_region_key_downgrade_keeps_applications_that_would_collide(
             db,
             id=row_id,
             source="manual",
-            source_id=key,
             location=f"Remote - {region.upper()}",
             dedup_key=key,
         )
@@ -333,7 +336,7 @@ def test_region_key_downgrade_keeps_applications_that_would_collide(
 
     command.downgrade(cfg, "5d2f8a4c7b16")
     old, kept = "engineer|acme|remote", "engineer|acme|remote uk"
-    assert _job_keys(db) == {1: (old, old), 2: (old, kept)}
+    assert _job_keys(db) == {1: (old, None), 2: (old, None)}
     assert _application_keys(db) == {1: old, 2: kept}
 
     command.upgrade(cfg, "8e41b7c03f9a")
@@ -350,6 +353,7 @@ def test_region_key_migration_agrees_with_the_app(monkeypatch, tmp_path):
         *("Anywhere", "work from home (EU)", "Remote - Österreich", "東京 / Remote"),
         *("Remote: Canada and US only", "São Paulo", "San Francisco, CA, USA", ""),
         *("Remote - Great Britain", "Globally remote", "Hybrid, Remote-friendly"),
+        *("東京", "大阪 Office", "Москва, Россия, 101000", "Αθήνα", "मुंबई"),
     ]
     for row_id, location in enumerate(locations, start=1):
         _add_job(db, id=row_id, source="x", location=location, title="C++ Développeur")

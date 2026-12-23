@@ -66,6 +66,14 @@ def test_places_that_are_not_remote_keep_their_stored_form(location, expected):
     assert normalize_location(location) == expected
 
 
+def test_places_in_other_scripts_stay_distinct():
+    places = ["東京", "大阪", "東京 Office", "大阪 Office", "Москва", "Αθήνα", None]
+    places += ["Санкт-Петербург", "دبي", "الرياض", "मुंबई", "दिल्ली"]
+    assert len({normalize_location(place) for place in places}) == len(places)
+    # Shortened like any other place.
+    assert normalize_location("МОСКВА, Россия, 101000") == "москва россия"
+
+
 def test_remote_vacancies_in_two_countries_have_two_keys():
     us = compute_dedup_key("Engineer", "Acme Inc", "Remote - US")
     uk = compute_dedup_key("Engineer", "Acme Inc", "Remote - UK")
