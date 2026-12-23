@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from core import facade
 from core.contact_finder import ContactFinder, SearchUnavailable
 from core.cv_parser import CVParser
+from core.db import DatabaseUpgradeError
 from core.job_finder import JobFinder
 
 # Core imports
@@ -476,10 +477,15 @@ for kept in (*_KEPT_WIDGETS, *_JOB_FILTERS):
     if kept in st.session_state:
         st.session_state[kept] = st.session_state[kept]
 
-# Ensure the database schema exists (Phase 1+). Non-fatal if it can't init so
-# the legacy JSON-only flow still works.
+# Ensure the database schema exists and is current. Other failures are not fatal,
+# so the legacy JSON-only flow still works.
 try:
     facade.init_persistence()
+except DatabaseUpgradeError as exc:
+    # Every screen would offer to save into a database this version cannot use.
+    st.title("CareerAgent")
+    st.error(str(exc))  # written for people
+    st.stop()
 except Exception:  # pragma: no cover - defensive UI guard
     st.warning(
         "The database could not be opened. Check its location and permissions before saving."

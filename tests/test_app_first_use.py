@@ -6,9 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from sqlalchemy import text
 from streamlit.testing.v1 import AppTest
 
 from core import facade
+from core.db import get_session, reset_engine
 from core.models import (
     ContactCandidate,
     CVProfile,
@@ -600,3 +602,23 @@ def test_a_partly_read_cv_says_how_much_is_missing(
         return
     [notice] = missing
     assert "last 1,500 characters" in notice and "Build or edit a CV" in notice
+
+
+# -- A database this version cannot use ------------------------------------- #
+
+
+def test_a_refused_database_upgrade_says_why_and_offers_no_screen(
+    temp_db, tmp_path, monkeypatch
+):
+    """Screens that cannot save must not look as if they could."""
+    with get_session() as session:
+        session.execute(text("UPDATE alembic_version SET version_num = 'future'"))
+    reset_engine()  # as a new start of the app
+    app = AppTest.from_file(APP, default_timeout=30)
+    app.session_state["storage"] = LocalStorage(str(tmp_path / "storage"))
+    app.run()
+    assert not app.exception
+    [error] = [item.value for item in app.error]
+    assert "newer version of CareerAgent" in error and "Nothing was changed" in error
+    assert not app.button and not app.text_input
+    assert not (tmp_path / "storage" / "workspace.json").exists()
