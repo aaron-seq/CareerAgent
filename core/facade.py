@@ -89,6 +89,7 @@ from .storage import LocalStorage
 from .tracking import (
     BlacklistedCompanyError,
     DuplicateApplicationError,
+    InvalidTransition,
     TrackingService,
     follow_up_applies,
 )
@@ -662,18 +663,37 @@ def add_to_pipeline(job_id: int, cv_profile_id: int | None = None) -> dict[str, 
             return {"ok": False, "error": f"blacklisted: {exc}"}
 
 
+#: ``error`` strings from tracking writes are shown to people as they are.
+_APPLICATION_GONE = "This application is no longer in your pipeline."
+
+
 def advance_application(application_id: int, new_status: str) -> dict[str, Any]:
+    """Move an application to another stage, or say which stage it is really at.
+
+    A database failure raises after its transaction is rolled back; the
+    stored status is unchanged either way.
+    """
     from .db.tables import ApplicationRow
 
+    try:
+        target = ApplicationStatus(new_status)
+    except ValueError:
+        return {"ok": False, "error": "Choose one of the listed stages."}
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
+            return {"ok": False, "error": _APPLICATION_GONE}
         try:
-            TrackingService(session).transition(app, ApplicationStatus(new_status))
-            return {"ok": True, "status": new_status}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            TrackingService(session).transition(app, target)
+        except InvalidTransition:
+            return {
+                "ok": False,
+                "error": (
+                    f"It is at {app.status.value.title()}, which cannot move to "
+                    f"{target.value.title()}."
+                ),
+            }
+        return {"ok": True, "status": target.value}
 
 
 def _application_card(app, job, as_of: datetime) -> dict[str, Any]:
@@ -753,7 +773,7 @@ def snooze_followup(application_id: int, days: int) -> dict[str, Any]:
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
+            return {"ok": False, "error": _APPLICATION_GONE}
         try:
             TrackingService(session).snooze_followup(app, days)
         except ValueError as exc:
@@ -773,7 +793,7 @@ def set_application_notes(application_id: int, notes: str) -> dict[str, Any]:
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
+            return {"ok": False, "error": _APPLICATION_GONE}
         app.notes = notes
         app.updated_at = utc_now()
         session.add(app)

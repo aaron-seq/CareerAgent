@@ -300,6 +300,13 @@ def _prepare_application(job_id: int) -> None:
 _initial_workspace_keys = set(st.session_state)
 init_session_state()
 
+# Streamlit drops a widget's value once a run does not draw it. Writing it back
+# keeps what someone typed or chose while they look at another page.
+_KEPT_WIDGETS = ("application_detail",)
+for kept in _KEPT_WIDGETS:
+    if kept in st.session_state:
+        st.session_state[kept] = st.session_state[kept]
+
 # Ensure the database schema exists (Phase 1+). Non-fatal if it can't init so
 # the legacy JSON-only flow still works.
 try:
@@ -2567,7 +2574,40 @@ def _snooze(card: dict, days: int) -> None:
         _flash(f"{name} no longer needs a follow-up.", "info", "followups")
     else:
         _flash(f"We'll remind you about {name} in {days} days.", slot="followups")
-    _rerun()
+
+
+def _change_status(card: dict, new_status: str, slot: str) -> None:
+    """Move one application and report the outcome beside the clicked control.
+
+    A callback, so it asks for the stage that was on the button when it was
+    clicked, even if another window has moved the application since.
+    """
+    name = f"{card['title']} at {card['company']}"
+    result = _attempt(
+        "Status change", facade.advance_application, card["application_id"], new_status
+    )
+    if result["ok"]:
+        _flash(f"{name} is now at {new_status.title()}.", slot=slot)
+    else:
+        _flash(
+            f"The status was not changed for {name}. {result['error']}", "error", slot
+        )
+
+
+def _save_notes(app_id: int) -> None:
+    """Write an edit before a click in the same rerun can navigate away.
+
+    The text stays pending until the write is confirmed, so neither a failure
+    nor a page change loses it.
+    """
+    pending = st.session_state.setdefault("pending_notes", {})
+    text = st.session_state[f"notes_{app_id}"]
+    result = _attempt("Saving notes", facade.set_application_notes, app_id, text)
+    if result["ok"]:
+        pending.pop(app_id, None)
+        _flash("Notes saved.", "caption", f"notes_{app_id}")
+    else:
+        pending[app_id] = {"text": text, "error": result["error"]}
 
 
 def _render_followups():
@@ -2601,16 +2641,19 @@ def _render_followups():
             _render_apply_target(card.get("job_id"), "Open posting")
 
             c1, c2, c3 = st.columns(3)
-            if c1.button("Snooze 3d", key=f"snooze3_{app_id}"):
-                _snooze(card, 3)
-            if c2.button("Snooze 7d", key=f"snooze7_{app_id}"):
-                _snooze(card, 7)
-            if c3.button("No reply — reject", key=f"rej_{app_id}"):
-                res = facade.advance_application(app_id, "rejected")
-                if res["ok"]:
-                    _rerun()
-                else:
-                    st.warning(res["error"])
+            for column, days in ((c1, 3), (c2, 7)):
+                column.button(
+                    f"Snooze {days}d",
+                    key=f"snooze{days}_{app_id}",
+                    on_click=_snooze,
+                    args=(card, days),
+                )
+            c3.button(
+                "No reply — reject",
+                key=f"rej_{app_id}",
+                on_click=_change_status,
+                args=(card, "rejected", "followups"),
+            )
 
 
 def page_pipeline():
@@ -2806,6 +2849,7 @@ def page_pipeline():
 
     # --- Kanban board + funnel --- #
     st.subheader("Application board")
+    _render_flash("board")
     try:
         board = facade.pipeline_board()
         f = facade.funnel()
@@ -2848,15 +2892,13 @@ def page_pipeline():
                 st.caption(f"{card['title']}{flag}")
                 st.caption(f"_{card['company']}_")
                 if status in next_status:
-                    if st.button(
+                    st.button(
                         next_status[status][:9],
                         key=f"adv_{card['application_id']}",
                         use_container_width=True,
-                    ):
-                        facade.advance_application(
-                            card["application_id"], next_status[status]
-                        )
-                        _rerun()
+                        on_click=_change_status,
+                        args=(card, next_status[status], "board"),
+                    )
 
     withdrawn = board.get("withdrawn", [])
     if withdrawn:
@@ -2901,9 +2943,12 @@ def _render_application_detail(board: dict, statuses: list):
         return
 
     st.markdown("**Application detail**")
+    _render_flash("detail")
     cards_by_id = {
         card["application_id"]: (status, card) for status, card in everything
     }
+    if st.session_state.get("application_detail") not in cards_by_id:
+        st.session_state.application_detail = next(iter(cards_by_id))
     choice = st.selectbox(
         "Application",
         list(cards_by_id),
@@ -2911,6 +2956,7 @@ def _render_application_detail(board: dict, statuses: list):
             f"{cards_by_id[app_id][1]['title']} — {cards_by_id[app_id][1]['company']} "
             f"({cards_by_id[app_id][0]}) · #{app_id}"
         ),
+        key="application_detail",
         label_visibility="collapsed",
     )
     status, card = cards_by_id[choice]
@@ -2926,15 +2972,43 @@ def _render_application_detail(board: dict, statuses: list):
             )
         else:
             st.caption("Not applied yet.")
-        notes = st.text_area(
+        notes_key = f"notes_{app_id}"
+        pending = st.session_state.get("pending_notes", {})
+        if notes_key not in st.session_state:
+            st.session_state[notes_key] = (
+                pending[app_id]["text"]
+                if app_id in pending
+                else card.get("notes") or ""
+            )
+        st.text_area(
             "Notes",
-            value=card.get("notes", ""),
-            key=f"notes_{app_id}",
+            key=notes_key,
+            on_change=_save_notes,
+            args=(app_id,),
             placeholder="Recruiter name, referral, interview date...",
         )
-        if notes != card.get("notes", ""):
-            facade.set_application_notes(app_id, notes)
-            st.caption("Notes saved.")
+        _render_flash(notes_key)
+        if app_id in pending:
+            st.error(
+                "These notes are not saved. They stay here until you refresh or "
+                f"close this page. {pending[app_id]['error']}"
+            )
+            st.button(
+                "Save notes again",
+                key=f"retry_{notes_key}",
+                on_click=_save_notes,
+                args=(app_id,),
+            )
+        waiting = [
+            f"{cards_by_id[other][1]['title']} — {cards_by_id[other][1]['company']}"
+            for other in pending
+            if other != app_id and other in cards_by_id
+        ]
+        if waiting:
+            st.warning(
+                "Notes are not saved for: " + ", ".join(waiting) + ". Choose that "
+                "application above to save them again."
+            )
 
     with right:
         if card.get("job_id"):
@@ -2952,34 +3026,29 @@ def _render_application_detail(board: dict, statuses: list):
             "interview": "offer",
         }
         if status in next_status:
-            if st.button(
+            st.button(
                 f"Move to {next_status[status]}",
                 key=f"detail_adv_{app_id}",
                 type="primary",
                 use_container_width=True,
-            ):
-                facade.advance_application(app_id, next_status[status])
-                _rerun()
+                on_click=_change_status,
+                args=(card, next_status[status], "detail"),
+            )
         # Every active state can also end badly. Without this the board only
         # models the happy path and dead applications sit in "applied"
         # forever, skewing the funnel and nagging with stale reminders.
         if status not in ("rejected", "withdrawn"):
-            if st.button(
-                "Mark rejected", key=f"detail_rej_{app_id}", use_container_width=True
+            for label, key, outcome in (
+                ("Mark rejected", "rej", "rejected"),
+                ("Withdraw", "wd", "withdrawn"),
             ):
-                res = facade.advance_application(app_id, "rejected")
-                if res["ok"]:
-                    _rerun()
-                else:
-                    st.warning(res["error"])
-            if st.button(
-                "Withdraw", key=f"detail_wd_{app_id}", use_container_width=True
-            ):
-                res = facade.advance_application(app_id, "withdrawn")
-                if res["ok"]:
-                    _rerun()
-                else:
-                    st.warning(res["error"])
+                st.button(
+                    label,
+                    key=f"detail_{key}_{app_id}",
+                    use_container_width=True,
+                    on_click=_change_status,
+                    args=(card, outcome, "detail"),
+                )
 
 
 # Router
@@ -2990,6 +3059,12 @@ for notice_key in ("match_refresh_warning", "job_save_notice"):
 if st.session_state.get("prepare_job_error"):
     st.error(st.session_state.prepare_job_error)
 _render_flash()
+if st.session_state.get("pending_notes") and st.session_state.page != "pipeline":
+    st.warning(
+        "Some application notes are not saved. Open Pipeline and choose the "
+        "application under Application detail to save them again before you "
+        "refresh or close this page."
+    )
 
 if st.session_state.get("page") == "onboarding":
     page_onboarding()

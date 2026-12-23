@@ -7,7 +7,7 @@ import pytest
 import respx
 
 from core import facade
-from core.models import CVProfile, EmailDraft, Experience
+from core.models import CVProfile, EmailDraft, Experience, JobPosting
 from core.outreach import ComplianceConfig, LIARecord
 
 
@@ -112,6 +112,15 @@ def test_pipeline_flow(temp_db):
 def test_advance_illegal_transition_returns_error(temp_db):
     # No such application.
     assert facade.advance_application(999, "applied")["ok"] is False
+    job_id = facade.persist_manual_job(JobPosting(title="Engineer", company="Acme"))
+    app_id = facade.add_to_pipeline(job_id)["application_id"]
+    assert facade.advance_application(app_id, "applied")["ok"]
+    # Errors reach the screen as they are, so they name stages, not enum text.
+    illegal = facade.advance_application(app_id, "offer")
+    assert illegal["ok"] is False
+    assert illegal["error"] == "It is at Applied, which cannot move to Offer."
+    unknown = facade.advance_application(app_id, "ghosted")
+    assert unknown == {"ok": False, "error": "Choose one of the listed stages."}
 
 
 def test_compliance_gate_and_opt_out(temp_db):
