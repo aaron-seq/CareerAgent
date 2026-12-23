@@ -3,9 +3,10 @@ Personalized email and WhatsApp message generation
 Uses LLM with personalization plan for targeted outreach
 """
 
+import logging
 from typing import Optional
 
-from .llm import LocalLLMClient
+from .llm import LLMError, LocalLLMClient
 from .models import (
     CVProfile,
     EmailDraft,
@@ -19,6 +20,8 @@ from .prompts import (
     PERSONALIZATION_PLAN_PROMPT,
     WHATSAPP_DRAFT_PROMPT,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class PersonalizationEngine:
@@ -52,8 +55,14 @@ class PersonalizationEngine:
             plan_data = self.llm.generate_json(prompt, temperature=0.4)
             plan = PersonalizationPlan(**plan_data)
             return plan
-        except Exception:
-            # Fallback to basic plan
+        except LLMError:
+            raise  # the provider failed; its message says what to do
+        except Exception as error:
+            # The model answered with something unusable; a basic plan still works.
+            logger.warning(
+                "Personalization plan was unusable (%s); using a basic plan",
+                type(error).__name__,
+            )
             return self._create_fallback_plan(cv_profile, job_posting)
 
     def generate_email(
