@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 import respx
 
+from core.db.repository import JobRepository
 from core.fetching import (
     PoliteFetcher,
     RobotsDisallowed,
@@ -113,6 +116,54 @@ def test_extract_jsonld_ignores_malformed_and_nonjob():
     <script type="application/ld+json">{"@type": "Organization", "name": "X"}</script>
     """
     assert extract_jsonld_jobs(html) == []
+
+
+def _jsonld_page(identifier, company="Acme Corp", **fields) -> str:
+    posting = {
+        "@type": "JobPosting",
+        "title": "Engineer",
+        "hiringOrganization": {"name": company},
+        "identifier": identifier,
+        **fields,
+    }
+    return f'<script type="application/ld+json">{json.dumps(posting)}</script>'
+
+
+@pytest.mark.parametrize(
+    ("identifier", "expected"),
+    [
+        ({"@type": "PropertyValue", "value": "42"}, "jobs.example.com|acme|42"),
+        ({"@type": "PropertyValue", "value": 42}, "jobs.example.com|acme|42"),
+        ([{"@type": "PropertyValue", "value": "42"}], "jobs.example.com|acme|42"),
+        ("42", "jobs.example.com|acme|42"),
+        ({"@type": "PropertyValue", "name": "Acme"}, None),
+        ({"value": None}, None),
+        ({"value": " "}, None),
+        ([], None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_jsonld_source_id_is_scoped_or_absent(identifier, expected):
+    (found,) = extract_jsonld_jobs(
+        _jsonld_page(identifier), page_url="https://jobs.example.com/x"
+    )
+    assert found.source_id == expected
+
+
+def test_jsonld_postings_of_two_employers_do_not_overwrite_each_other(session):
+    """Both used to be stored as "42" (or "None"), one replacing the other."""
+    repo = JobRepository(session)
+    for identifier in ({"value": "42"}, {"name": "no value"}):
+        rows = [
+            repo.upsert(found.job, found.source, found.source_id)
+            for company in ("Acme", "Globex")
+            for found in extract_jsonld_jobs(
+                _jsonld_page(identifier, company), page_url="https://example.com/jobs"
+            )
+        ]
+        assert [row.company_name for row in rows] == ["Acme", "Globex"]
+    assert repo.count() == 4
 
 
 # --------------------------------------------------------------------------- #
