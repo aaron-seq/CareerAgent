@@ -980,3 +980,57 @@ def test_export_all_data_includes_pipeline_notes_and_cv(temp_db, tmp_path):
     assert apps[0]["company"] == "Stripe"
     assert cv["skills"] == _cv().skills
     assert "README.txt" in names
+
+
+def test_export_links_each_application_to_its_saved_cv(temp_db, tmp_path):
+    """Issue #71: with several saved CVs the ZIP lost which one was used."""
+    import json
+    from zipfile import ZipFile
+
+    from sqlmodel import select
+
+    from core.db import get_session
+    from core.db.tables import ApplicationRow, CVProfileRow
+    from core.storage import LocalStorage
+
+    backend = facade.persist_cv(CVProfile(name="Backend CV", skills=["Python"]))
+    data = facade.persist_cv(CVProfile(name="Data CV", skills=["SQL"]))
+    linked = {}
+    for title, cv_id in (("Backend", backend), ("Data", data), ("No CV", None)):
+        job_id = facade.persist_manual_job(JobPosting(title=title, company="Example"))
+        app_id = facade.add_to_pipeline(job_id, cv_id)["application_id"]
+        linked[app_id] = cv_id
+
+    with ZipFile(
+        facade.export_all_data(LocalStorage(str(tmp_path / "data")))
+    ) as archive:
+        names = set(archive.namelist())
+        apps = json.loads(archive.read("pipeline/applications.json"))
+        cvs = {
+            cv_id: json.loads(archive.read(f"cv_profiles/saved_cv_{cv_id}.json"))
+            for cv_id in (backend, data)
+        }
+    assert {a["application_id"]: a["cv_profile_id"] for a in apps} == linked
+    assert set(apps[0]) == {
+        "application_id",
+        "cv_profile_id",
+        "title",
+        "company",
+        "location",
+        "url",
+        "status",
+        "notes",
+        "applied_at",
+        "next_follow_up",
+        "created_at",
+        "updated_at",
+    }
+    assert cvs[backend]["name"] == "Backend CV" and cvs[data]["name"] == "Data CV"
+    assert "README.txt" in names
+
+    # Exporting reads the database; it does not change what is stored there.
+    with get_session() as session:
+        assert {
+            row.id: row.cv_profile_id for row in session.exec(select(ApplicationRow))
+        } == linked
+        assert session.get(CVProfileRow, backend).payload

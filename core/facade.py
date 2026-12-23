@@ -841,6 +841,8 @@ def export_all_data(storage: LocalStorage) -> str:
             applications.append(
                 {
                     "application_id": app.id,
+                    # Same id as cv_profiles/saved_cv_<id>.json; null if none.
+                    "cv_profile_id": app.cv_profile_id,
                     "title": job.title if job else None,
                     "company": job.company_name if job else None,
                     "location": job.location if job else None,
