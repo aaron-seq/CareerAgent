@@ -78,7 +78,6 @@ from .matching import (
 )
 from .models import ContactCandidate, CVProfile, EmailDraft, JobPosting
 from .normalize import (
-    compute_dedup_key,
     ensure_utc,
     normalize_company_name,
     utc_now,
@@ -403,9 +402,8 @@ def job_for_drafting(job_id: int) -> JobPosting | None:
 def persist_manual_job(job: JobPosting) -> int:
     """Keep user-selected/pasted jobs in the same pipeline as API postings."""
     init_persistence()
-    source_id = job.url or compute_dedup_key(job.title, job.company, job.location)
     with get_session() as session:
-        row = JobRepository(session).upsert(job, source="manual", source_id=source_id)
+        row = JobRepository(session).upsert(job, source="manual", source_id=job.url)
         assert row.id is not None  # upsert flushes the inserted row
         return row.id
 

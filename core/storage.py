@@ -4,7 +4,6 @@ Local storage for drafts and export to JSON/ZIP
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -23,6 +22,22 @@ from .models import CVProfile, EmailDraft, JobPosting, WhatsAppDraft
 from .normalize import compute_dedup_key
 
 logger = logging.getLogger(__name__)
+
+
+def _posting_key(data: dict) -> str:
+    """The key the database uses, for the content of a saved job posting."""
+    return compute_dedup_key(
+        str(data.get("title", "")), str(data.get("company", "")), data.get("location")
+    )
+
+
+def _holds(path: Path, key: str) -> bool:
+    """Whether a file holds this posting; False when it cannot be read."""
+    try:
+        data = decrypt_payload(json.loads(path.read_text(encoding="utf-8")))
+        return _posting_key(data) == key
+    except (InvalidToken, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 class LocalStorage:
@@ -113,20 +128,20 @@ class LocalStorage:
     def save_job_posting(self, job: JobPosting) -> str:
         """Save a job posting, one file per posting.
 
-        Keyed on the same title/company/location fingerprint the DB dedups
-        on, and replaced atomically, so re-selecting a posting (often with a
-        different relevance score) updates its backup instead of minting a
-        second file that the export would then carry twice.
+        The file that already holds the posting is replaced atomically, so
+        re-selecting one (often with a different relevance score) updates its
+        backup. It is found by content: older versions named files after a
+        shorter key, which several postings can share.
         """
-        path = self._job_posting_path(job.title, job.company, job.location)
-        self._write_encrypted(path, job.model_dump())
+        data = job.model_dump()
+        key = _posting_key(data)
+        folder = Path(self.storage_dir, "job_postings")
+        path = next(
+            (file for file in sorted(folder.glob("*.json")) if _holds(file, key)),
+            self._new_path("job_postings", f"job_{job.company}", ".json"),
+        )
+        self._write_encrypted(path, data)
         return str(path)
-
-    def _job_posting_path(self, title: str, company: str, location: str | None) -> Path:
-        key = compute_dedup_key(title, company, location)
-        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", company).strip("._")[:60] or "job"
-        return Path(self.storage_dir, "job_postings", f"job_{safe}_{digest}.json")
 
     def create_export_zip(
         self,
@@ -182,11 +197,7 @@ class LocalStorage:
                 decrypted = decrypted or data is not stored
                 text = json.dumps(data, indent=2)
                 if arcname.startswith("job_postings/") and isinstance(data, dict):
-                    key = compute_dedup_key(
-                        str(data.get("title", "")),
-                        str(data.get("company", "")),
-                        data.get("location"),
-                    )
+                    key = _posting_key(data)
                     mtime = os.path.getmtime(file_path)
                     if key not in jobs or mtime >= jobs[key][0]:
                         jobs[key] = (mtime, arcname, text)

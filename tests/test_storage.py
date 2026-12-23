@@ -1,5 +1,6 @@
 """Tests for local storage module"""
 
+import hashlib
 import json
 import os
 import shutil
@@ -356,24 +357,50 @@ class TestLocalStorage:
             jobs = [n for n in archive.namelist() if n.startswith("job_postings/")]
         assert len(jobs) == 1
 
-    def test_backup_named_by_an_older_version_is_exported_once(self, temp_storage):
-        """File names hold the key; those written before it knew regions differ."""
-        us, uk = (
-            JobPosting(title="Dev", company="Beta", location=f"Remote - {region}")
-            for region in ("US", "UK")
-        )
-        old_name = temp_storage._job_posting_path("Dev", "Beta", "Remote")
-        temp_storage._write_encrypted(old_name, us.model_dump())
-        os.utime(old_name, (1, 1))
-        temp_storage.save_job_posting(us)
-        temp_storage.save_job_posting(uk)
+    @pytest.mark.parametrize(
+        ("first", "second", "old_key"),
+        [
+            ("Remote - US", "Remote - UK", "dev|beta|remote"),
+            ("US, CA, Santa Clara", "US, CA, San Francisco", "dev|beta|us ca"),
+            # The older name of one is what the key of the other looks like now.
+            ("San Jose, Costa Rica", "San Jose", "dev|beta|san jose"),
+        ],
+    )
+    def test_backup_named_by_an_older_version_is_updated_and_exported_once(
+        self, temp_storage, first, second, old_key
+    ):
+        """That name holds a hash of a shorter key, which several jobs can share."""
+        jobs = [
+            JobPosting(title="Dev", company="Beta", location=place)
+            for place in (first, second)
+        ]
+        digest = hashlib.sha256(old_key.encode()).hexdigest()[:16]
+        folder = Path(temp_storage.storage_dir, "job_postings")
+        old_file = folder / f"job_Beta_{digest}.json"
+        temp_storage._write_encrypted(old_file, jobs[0].model_dump())
+
+        for _ in range(2):
+            for job in reversed(jobs):
+                job.description += "Updated. "
+                temp_storage.save_job_posting(job)
+        assert old_file.exists() and len(list(folder.iterdir())) == 2
         with ZipFile(temp_storage.create_export_zip()) as archive:
-            exported = sorted(
-                json.loads(archive.read(name))["location"]
+            exported = {
+                data["location"]: data["description"]
                 for name in archive.namelist()
                 if name.startswith("job_postings/")
-            )
-        assert exported == ["Remote - UK", "Remote - US"]
+                for data in [json.loads(archive.read(name))]
+            }
+        assert exported == {place: "Updated. Updated. " for place in (first, second)}
+
+    def test_saving_a_job_leaves_a_backup_it_cannot_read(self, temp_storage):
+        """It may be the only copy, and readable again with the right key."""
+        job = JobPosting(title="Dev", company="Beta", location="Berlin")
+        first = Path(temp_storage.save_job_posting(job))
+        first.write_bytes(b"{damaged")
+        second = Path(temp_storage.save_job_posting(job))
+        assert first.read_bytes() == b"{damaged"
+        assert temp_storage.save_job_posting(job) == str(second) != str(first)
 
     def test_export_zip_includes_extra_entries_and_manifest(self, temp_storage):
         from zipfile import ZipFile

@@ -13,7 +13,8 @@ An adapter that found no id stored the text "None". Those rows become NULL and
 are matched by content from now on.
 
 A row that another employer's posting already replaced cannot be recovered: it
-keeps the content it has now, and gets the id belonging to that content.
+keeps the content it has now, and gets the id belonging to that content. A row
+whose new id another row already has keeps the id it has.
 
 Downgrade restores the bare identifier unless another row has it. Rows set to
 NULL stay NULL.
@@ -75,13 +76,17 @@ def _store(row_id: int, source_id: str | None) -> None:
 
 
 def upgrade() -> None:
-    for row in _rows():
+    rows = _rows()
+    taken = {row.source_id for row in rows if row.source == "jsonld"}
+    for row in rows:
         if row.source_id == "None":
             _store(row.id, None)
         elif row.source == "jsonld":
             scope = _scope(row.url, row.company_name)
-            if not row.source_id.startswith(scope):
-                _store(row.id, scope + row.source_id)
+            scoped = scope + row.source_id
+            if not row.source_id.startswith(scope) and scoped not in taken:
+                _store(row.id, scoped)
+                taken.add(scoped)
 
 
 def downgrade() -> None:

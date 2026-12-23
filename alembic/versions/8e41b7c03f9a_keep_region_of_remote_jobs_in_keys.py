@@ -4,25 +4,30 @@ Revision ID: 8e41b7c03f9a
 Revises: 5d2f8a4c7b16
 Create Date: 2026-12-23 12:00:00
 
-Data only. Every remote location used to become "remote" in the job key, "C++"
-and "C#" became "c", and text in other scripts became nothing, so an application
-to one role counted as one to another. Keys are computed again from each job's
-own title, company and location; keys of other Latin text do not change.
+Data only. In the job key every remote location used to become "remote", other
+locations lost all but two words, "C++" and "C#" became "c", and text in other
+scripts became nothing, so an application to one role counted as one to another.
+Keys are computed again from each job's own title, company and location; keys of
+other Latin text do not change.
 
 All employers in other scripts shared one company row with an empty normalized
 name. It becomes the row of the employer whose name it shows, with its hidden
 flag; the app gives the others their own row on the next refresh.
 
-The key is copied into applications, and it is the source id of jobs pasted
-without a URL. Both follow the job they belong to. These keep what they have:
+The key is copied into applications, which follow the job they belong to. These
+keep what they have:
 
 - an application whose job is gone, or that was made under another title,
-  company or location than its job has now: its region cannot be known;
-- a row whose new value another row already has (only possible when two spellings
-  of plain "remote", such as "Worldwide", become equal).
+  company or location than its job has now: its full place cannot be known;
+- one whose new key another application of the same CV already has (only possible
+  when two spellings of plain "remote", such as "Worldwide", become equal).
+
+The key was also the source id of jobs pasted without a URL, so a second posting
+with the same key replaced the first. Those ids become NULL; the app then
+compares the full title and location. Downgrade does not bring them back.
 
 Downgrade computes the older keys the same way. One CV may by then have
-applications to several regions of a role, and the older key allows only one:
+applications to one role in several places, and the older key allows only one:
 the others keep the newer key, which older code does not recognize as a
 duplicate. No row is removed in either direction.
 """
@@ -113,12 +118,14 @@ def _old_location(location: str | None) -> str:
 
 
 def _new_location(location: str | None) -> str:
-    text = _fold(_REMOTE_IN.sub(r"\1 ", (location or "").casefold()))
+    location = location or ""
+    text = _fold(_REMOTE_IN.sub(r"\1 ", location.casefold()))
     for pattern, name in _REGION_ALIASES:
         text = re.sub(pattern, name, text)
     text, remote = _REMOTE.subn(" ", text)
     if not remote:
-        return " ".join(_clean(location)[:2])
+        other = _OTHER_SCRIPT.search(location)
+        return _fold(location) if other else " ".join(_clean(location))
     return " ".join(["remote", *sorted(set(text.split()) - _NOT_A_REGION)])
 
 
@@ -149,33 +156,31 @@ def _new_key(job: Any) -> str:
     return f"{title}|{company}|{_new_location(job.location)}"
 
 
-def _move(table: Any, column: str, unique_with: str, moves: dict[int, str]) -> None:
-    """Set ``column`` by row id where the unique constraint has room for it.
+def _move_applications(moves: dict[int, str]) -> None:
+    """Set the key by row id where the unique constraint has room for it.
 
-    One row may need the value another is about to give up, so this repeats until
+    One row may need the key another is about to give up, so this repeats until
     nothing more can move.
     """
     bind = op.get_bind()
-    rows = bind.execute(
-        sa.select(
-            table.c.id,
-            table.c[unique_with].label("scope"),
-            table.c[column].label("value"),
-        ).order_by(table.c.id)
-    ).all()
-    taken = {(row.scope, row.value) for row in rows}
-    waiting = [row for row in rows if moves.get(row.id, row.value) != row.value]
+    rows = bind.execute(sa.select(_application).order_by(_application.c.id)).all()
+    taken = {(row.cv_profile_id, row.job_dedup_key) for row in rows}
+    waiting = [
+        row for row in rows if moves.get(row.id, row.job_dedup_key) != row.job_dedup_key
+    ]
     moved = True
     while moved:
         moved = False
         for row in list(waiting):
-            target = (row.scope, moves[row.id])
-            if row.scope is not None and target in taken:
+            target = (row.cv_profile_id, moves[row.id])
+            if row.cv_profile_id is not None and target in taken:
                 continue
             bind.execute(
-                table.update().where(table.c.id == row.id).values({column: target[1]})
+                _application.update()
+                .where(_application.c.id == row.id)
+                .values(job_dedup_key=target[1])
             )
-            taken.discard((row.scope, row.value))
+            taken.discard((row.cv_profile_id, row.job_dedup_key))
             taken.add(target)
             waiting.remove(row)
             moved = True
@@ -200,26 +205,23 @@ def _rekey(
             )
 
     keys: dict[int, tuple[str, str]] = {}
-    source_ids: dict[int, str] = {}
     for job in bind.execute(sa.select(_job)).all():
         old, new = keys[job.id] = old_key(job), new_key(job)
         if job.dedup_key != new:
             bind.execute(_job.update().where(_job.c.id == job.id).values(dedup_key=new))
         if job.source == "manual" and job.source_id == old:
-            source_ids[job.id] = new
-    _move(_job, "source_id", "source", source_ids)
+            bind.execute(
+                _job.update().where(_job.c.id == job.id).values(source_id=None)
+            )
 
     applications = bind.execute(sa.select(_application)).all()
-    _move(
-        _application,
-        "job_dedup_key",
-        "cv_profile_id",
+    _move_applications(
         {
             application.id: keys[application.job_id][1]
             for application in applications
             if application.job_id in keys
             and application.job_dedup_key == keys[application.job_id][0]
-        },
+        }
     )
 
 
