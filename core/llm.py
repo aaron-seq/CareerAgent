@@ -1,7 +1,7 @@
 """
 LLM clients: Ollama for local inference, plus an OpenAI-compatible cloud
 client for hosted free tiers.
-Handles JSON parsing, retries, and streaming
+Handles JSON parsing and retries
 """
 
 import json
@@ -182,8 +182,7 @@ class LocalLLMClient:
         return response[start : start + end]
 
 
-# Default free-tier cloud endpoint. Groq is OpenAI-compatible and serves the
-# same Llama family the local prompts are tuned for, so behaviour carries over.
+# Default free-tier cloud endpoint, OpenAI-compatible.
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 # Verified live against GET /openai/v1/models on 2026-08-27. Groq retires
 # models without notice -- llama-3.3-70b-versatile was the previous default
@@ -231,8 +230,8 @@ class CloudLLMClient(LocalLLMClient):
     CLAUDE.md reserves cloud inference for non-PII work; using it for CV
     parsing or draft generation means resume data leaves the device.
 
-    Only the three HTTP-touching methods differ from the Ollama client; the
-    JSON cleaning, retry, and schema-validation logic is inherited unchanged.
+    Only the methods that touch HTTP differ from the Ollama client; JSON
+    cleaning and the retry on invalid JSON are inherited unchanged.
     """
 
     def __init__(
