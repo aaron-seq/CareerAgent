@@ -9,11 +9,16 @@ as valid evidence; numbers, a phone, and a photograph are never required.
 ``job_match.score`` is exact recognized-skill coverage, not semantic similarity
 or a commercial ATS score. Its denominator is the useful job signals reported
 in ``matched`` and ``missing``. Reordering/repeating facts cannot raise it.
+
+The vocabulary below is the only place that decides which words are skills.
+Job matching and interview prep read it through :func:`job_skills` and
+:func:`candidate_skills`.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import Any
 
 from ..models import CVProfile, JobPosting
@@ -112,19 +117,96 @@ _SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "accounting": ("accounting",),
     "bookkeeping": ("bookkeeping",),
     "financial modeling": ("financial modeling", "financial modelling"),
+    "accounts payable": ("accounts payable",),
+    "accounts receivable": ("accounts receivable",),
+    "general ledger": ("general ledger",),
+    "account reconciliation": (
+        "account reconciliation",
+        "account reconciliations",
+        "bank reconciliation",
+        "bank reconciliations",
+    ),
+    "month-end close": ("month-end close", "month end close", "month-end closing"),
+    "financial reporting": ("financial reporting",),
+    "budgeting": ("budgeting",),
+    "payroll": ("payroll",),
+    "tax preparation": ("tax preparation",),
+    "gaap": ("gaap",),
+    "ifrs": ("ifrs",),
+    "quickbooks": ("quickbooks",),
+    "crm": ("crm", "customer relationship management"),
+    "hubspot": ("hubspot",),
+    "lead generation": ("lead generation",),
+    "cold calling": ("cold calling", "cold calls"),
+    "prospecting": ("prospecting",),
+    "account management": ("account management",),
+    "contract negotiation": ("contract negotiation", "contract negotiations"),
+    "patient care": ("patient care",),
+    "patient assessment": ("patient assessment", "patient assessments"),
+    "medication administration": (
+        "medication administration",
+        "administer medication",
+        "administer medications",
+        "administering medication",
+        "administering medications",
+    ),
+    "vital signs": ("vital signs",),
+    "wound care": ("wound care",),
+    "infection control": ("infection control",),
+    "iv therapy": ("iv therapy", "intravenous therapy"),
+    "phlebotomy": ("phlebotomy",),
+    "electronic health records": (
+        "electronic health records",
+        "electronic health record",
+        "electronic medical records",
+        "ehr",
+    ),
+    "bls": ("bls", "basic life support"),
+    "acls": ("acls", "advanced cardiac life support"),
+    "cpr": ("cpr", "cardiopulmonary resuscitation"),
+    "forklift operation": ("forklift", "forklifts", "fork lift"),
+    "pallet jack": ("pallet jack", "pallet jacks"),
+    "order picking": ("order picking",),
+    "shipping and receiving": ("shipping and receiving", "shipping & receiving"),
+    "inventory management": ("inventory management", "inventory control"),
+    "cycle counting": ("cycle counting", "cycle counts"),
+    "rf scanner": ("rf scanner", "rf scanners"),
+    "warehouse management system": (
+        "warehouse management system",
+        "warehouse management systems",
+        "wms",
+    ),
 }
 
 # Treat +/#/. as word constituents so a C token cannot match C++/C# and
 # React cannot swallow React.js, while punctuation after a normal word works.
 _LEFT_BOUNDARY = r"(?<![\w+#.])"
 _RIGHT_BOUNDARY = r"(?![\w+#]|\.[\w])"
-_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
-    canonical: tuple(
-        re.compile(_LEFT_BOUNDARY + re.escape(alias) + _RIGHT_BOUNDARY, re.IGNORECASE)
-        for alias in aliases
+# Four names are also ordinary words, and postings often write them in lower
+# case. Rule out the usual phrasings instead of requiring a capital.
+_ALIAS_REGEX = {
+    # "will excel", "excel at"; but "export to Excel" is the product.
+    "excel": r"(?:(?-i:E)|(?<!\bto )(?<!\bwill )(?<!\byou |\bwho |'ll )e)xcel"
+    r"(?! (?:at|in)\b)",
+    "react": r"react(?! (?:to|quickly)\b)",
+    "rust": r"rust(?! and corrosion| removal)",
+    "swift": r"swift(?! (?:repl|respon|resol))",
+}
+# (alias, canonical name, pattern)
+_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
+    (
+        alias,
+        canonical,
+        re.compile(
+            _LEFT_BOUNDARY
+            + _ALIAS_REGEX.get(alias, re.escape(alias))
+            + _RIGHT_BOUNDARY,
+            re.IGNORECASE,
+        ),
     )
     for canonical, aliases in _SKILL_ALIASES.items()
-}
+    for alias in aliases
+)
 
 # Ambiguous one-word technologies are accepted when explicitly listed as a
 # skill, not when ordinary prose happens to say "go", "spring", "R", etc.
@@ -210,10 +292,13 @@ def _has_detail(value: str | None) -> bool:
 
 
 def _known_signals(text: str) -> set[str]:
+    # Few aliases occur in any one text. The substring test rules the rest out
+    # far more cheaply than the pattern, which decides the word boundaries.
+    lowered = text.lower()
     return {
         canonical
-        for canonical, patterns in _PATTERNS.items()
-        if any(pattern.search(text) for pattern in patterns)
+        for alias, canonical, pattern in _PATTERNS
+        if alias in lowered and pattern.search(text)
     }
 
 
@@ -221,7 +306,10 @@ def _known_signals(text: str) -> set[str]:
 # no inferred skill evidence. Contrasts and sentence boundaries let independent
 # positive clauses count. This is a bounded guard, not semantic verification.
 _CLAUSE_BREAK = re.compile(
-    r"\n+|(?<=[.!?;])\s+|\b(?:but|however|whereas|although|yet)\b", re.IGNORECASE
+    r"\n+|(?<=[.!?;])\s+|\b(?:but|however|whereas|although|yet)\b"
+    # "Python and Docker, no degree required"
+    r"|[,(]\s*(?=no (?!longer\b))",
+    re.IGNORECASE,
 )
 _NEGATION = re.compile(
     r"\b(?:no|not|none|without|never|neither|nor|lack|lacks|lacking|"
@@ -248,10 +336,8 @@ def _positive_clauses(text: str) -> list[str]:
 
 
 def _positive_signals(text: str) -> set[str]:
-    signals: set[str] = set()
-    for clause in _positive_clauses(text):
-        signals.update(_known_signals(clause))
-    return signals
+    # No alias contains a newline, so joined clauses cannot form a new match.
+    return _known_signals("\n".join(_positive_clauses(text)))
 
 
 def _custom_technology(value: str) -> str | None:
@@ -289,22 +375,27 @@ def _structured_signals(values: list[str], *, custom: bool) -> set[str]:
     return signals
 
 
-def _candidate_signals(cv: CVProfile, custom_targets: set[str]) -> set[str]:
+def candidate_skills(cv: CVProfile, targets: Collection[str] = ()) -> set[str]:
+    """Skills the CV states, by canonical name.
+
+    ``targets`` adds explicit job technologies outside the vocabulary to look
+    for; they count only where the CV names them exactly.
+    """
+    custom_targets = set(targets) - set(_SKILL_ALIASES)
     structured = list(cv.skills)
     # Raw extraction includes names, contacts and employer identifiers. Only
     # curated structured fields/prose can support a candidate skill claim.
-    text = [cv.summary or ""]
+    text = [cv.summary or "", *cv.education]
     for experience in cv.experiences:
         structured.extend(experience.technologies)
-        text.extend(experience.achievements + experience.metrics)
+        text.extend([experience.title, *experience.achievements, *experience.metrics])
     for project in cv.projects:
         structured.extend(project.technologies)
-        text.extend([project.description, project.impact or ""])
+        text.extend([project.name, project.description, project.impact or ""])
     signals = _structured_signals(structured, custom=True)
-    source = "\n".join(text)
+    source = "\n".join(text + structured)
     clauses = _positive_clauses(source)
-    for clause in clauses:
-        signals.update(_known_signals(clause))
+    signals.update(_known_signals("\n".join(clauses)))
     # A custom explicit job technology may also be evidenced verbatim in a
     # candidate achievement. Exact punctuation-aware boundaries still apply.
     for technology in custom_targets:
@@ -320,14 +411,52 @@ def _candidate_signals(cv: CVProfile, custom_targets: set[str]) -> set[str]:
     return signals
 
 
-def _job_alignment(cv: CVProfile, job: JobPosting) -> dict[str, Any]:
+def _job_targets(
+    job: JobPosting, *, include_nice_to_have: bool = False
+) -> tuple[set[str], str]:
+    """The posting's skills, and which part of it they came from."""
+    listed = job.requirements + (job.nice_to_have if include_nice_to_have else [])
     targets = _structured_signals(job.tech_stack, custom=True)
-    targets.update(_structured_signals(job.requirements, custom=False))
+    targets.update(_structured_signals(listed, custom=False))
     if targets:
-        source = "explicit tech stack and requirements"
-    else:
-        targets = _positive_signals(job.description)
-        source = "recognized skills in the job description"
+        return targets, "explicit tech stack and requirements"
+    text = job.description
+    if company := job.company.strip():
+        # Working at "Swift Transport" does not take Swift.
+        text = re.sub(
+            _LEFT_BOUNDARY + re.escape(company) + _RIGHT_BOUNDARY,
+            " ",
+            text,
+            flags=re.IGNORECASE,
+        )
+    return _positive_signals(text), "recognized skills in the job description"
+
+
+def job_skills(job: JobPosting, *, include_nice_to_have: bool = False) -> list[str]:
+    """Skills a posting asks for, by canonical name, in order of first mention.
+
+    Explicit technologies and requirements win; otherwise only vocabulary terms
+    in the description count. Empty means nothing was recognized, not that the
+    job needs no skills.
+    """
+    targets, _ = _job_targets(job, include_nice_to_have=include_nice_to_have)
+    text = "\n".join(
+        [*job.tech_stack, *job.requirements, *job.nice_to_have, job.description]
+    ).casefold()
+
+    def first_mention(skill: str) -> tuple[int, str]:
+        found = [
+            match.start()
+            for _, canonical, pattern in _PATTERNS
+            if canonical == skill and (match := pattern.search(text))
+        ]
+        return min(found, default=text.find(skill)), skill
+
+    return sorted(targets, key=first_mention)
+
+
+def _job_alignment(cv: CVProfile, job: JobPosting) -> dict[str, Any]:
+    targets, source = _job_targets(job)
     if not targets:
         return {
             "score": None,
@@ -335,7 +464,7 @@ def _job_alignment(cv: CVProfile, job: JobPosting) -> dict[str, Any]:
             "missing": [],
             "method": "No useful skill evidence found; add a job description or explicit technologies. No ATS ranking is estimated.",
         }
-    evidence = _candidate_signals(cv, targets - set(_SKILL_ALIASES))
+    evidence = candidate_skills(cv, targets)
     matched = sorted(targets & evidence)
     missing = sorted(targets - evidence)
     return {

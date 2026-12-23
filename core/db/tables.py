@@ -13,8 +13,7 @@ JSON here; pgvector is the production swap (see ADR 0003).
 from __future__ import annotations
 
 from datetime import datetime
-from enum import Enum
-from typing import Optional
+from enum import StrEnum
 
 from sqlalchemy import JSON, Column, DateTime, TypeDecorator, UniqueConstraint
 from sqlalchemy.engine import Dialect
@@ -44,13 +43,13 @@ class UTCDateTime(TypeDecorator[datetime]):
     cache_ok = True
 
     def process_bind_param(
-        self, value: Optional[datetime], dialect: Dialect
-    ) -> Optional[datetime]:
+        self, value: datetime | None, dialect: Dialect
+    ) -> datetime | None:
         return None if value is None else ensure_utc(value)
 
     def process_result_value(
-        self, value: Optional[datetime], dialect: Dialect
-    ) -> Optional[datetime]:
+        self, value: datetime | None, dialect: Dialect
+    ) -> datetime | None:
         return None if value is None else ensure_utc(value)
 
 
@@ -69,7 +68,7 @@ class UTCDateTime(TypeDecorator[datetime]):
 SQLModel.metadata.clear()
 
 
-class ApplicationStatus(str, Enum):
+class ApplicationStatus(StrEnum):
     """Kanban states for an application's lifecycle."""
 
     SAVED = "saved"
@@ -84,16 +83,16 @@ class ApplicationStatus(str, Enum):
 class Company(SQLModel, table=True):
     __tablename__ = "company"
 
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     name: str = Field(index=True)
     normalized_name: str = Field(index=True)
-    ats_type: Optional[str] = None
-    careers_url: Optional[str] = None
-    glassdoor_rating: Optional[float] = None
+    ats_type: str | None = None
+    careers_url: str | None = None
+    glassdoor_rating: float | None = None
     # Tri-state: True / False / None. NULL means "we have no data", which is
     # distinct from "no layoffs recorded" -- never default this to False.
-    had_layoffs: Optional[bool] = None
-    sponsors_visa: Optional[bool] = None
+    had_layoffs: bool | None = None
+    sponsors_visa: bool | None = None
     blacklisted: bool = False
     created_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)
 
@@ -102,71 +101,71 @@ class JobPostingRow(SQLModel, table=True):
     __tablename__ = "job_posting"
     __table_args__ = (UniqueConstraint("source", "source_id", name="uq_source_job"),)
 
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     source: str = Field(index=True)
-    source_id: Optional[str] = Field(default=None, index=True)
+    source_id: str | None = Field(default=None, index=True)
     title: str
     company_name: str = Field(index=True)
-    company_id: Optional[int] = Field(default=None, foreign_key="company.id")
-    location: Optional[str] = None
+    company_id: int | None = Field(default=None, foreign_key="company.id")
+    location: str | None = None
     remote: bool = False
-    url: Optional[str] = None
+    url: str | None = None
     description: str = ""
-    salary_min: Optional[float] = None
-    salary_max: Optional[float] = None
-    salary_currency: Optional[str] = None
-    employment_type: Optional[str] = None
-    date_posted: Optional[datetime] = Field(default=None, sa_type=UTCDateTime)
+    salary_min: float | None = None
+    salary_max: float | None = None
+    salary_currency: str | None = None
+    employment_type: str | None = None
+    date_posted: datetime | None = Field(default=None, sa_type=UTCDateTime)
     fetched_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)
 
     # Enrichment / matching
     dedup_key: str = Field(default="", index=True)
     is_duplicate: bool = False
-    canonical_job_id: Optional[int] = Field(default=None, foreign_key="job_posting.id")
-    match_score: Optional[float] = None
-    match_explanation: Optional[dict] = Field(default=None, sa_column=Column(JSON))
-    embedding: Optional[list] = Field(default=None, sa_column=Column(JSON))
-    ghost_score: Optional[float] = None
+    canonical_job_id: int | None = Field(default=None, foreign_key="job_posting.id")
+    match_score: float | None = None
+    match_explanation: dict | None = Field(default=None, sa_column=Column(JSON))
+    embedding: list | None = Field(default=None, sa_column=Column(JSON))
+    ghost_score: float | None = None
 
     # Structured extras from the source (requirements, tech_stack, ...)
-    extra: Optional[dict] = Field(default=None, sa_column=Column(JSON))
+    extra: dict | None = Field(default=None, sa_column=Column(JSON))
 
 
 class CVProfileRow(SQLModel, table=True):
     __tablename__ = "cv_profile"
 
-    id: Optional[int] = Field(default=None, primary_key=True)
-    name: Optional[str] = None
+    id: int | None = Field(default=None, primary_key=True)
+    name: str | None = None
     # PII: encrypted at rest.
-    email: Optional[str] = Field(default=None, sa_column=Column(EncryptedString))
-    phone: Optional[str] = Field(default=None, sa_column=Column(EncryptedString))
-    linkedin: Optional[str] = None
-    github: Optional[str] = None
-    summary: Optional[str] = None
+    email: str | None = Field(default=None, sa_column=Column(EncryptedString))
+    phone: str | None = Field(default=None, sa_column=Column(EncryptedString))
+    linkedin: str | None = None
+    github: str | None = None
+    summary: str | None = None
     # Full CVProfile serialized + encrypted (contains raw resume text = PII).
-    payload: Optional[str] = Field(default=None, sa_column=Column(EncryptedString))
+    payload: str | None = Field(default=None, sa_column=Column(EncryptedString))
     # core.candidate.CandidateProfile (work authorization, compensation,
     # availability, preferences, opt-in demographics) serialized + encrypted.
     # NULL means the candidate hasn't answered anything yet.
-    candidate_payload: Optional[str] = Field(
+    candidate_payload: str | None = Field(
         default=None, sa_column=Column(EncryptedString)
     )
-    embedding: Optional[list] = Field(default=None, sa_column=Column(JSON))
+    embedding: list | None = Field(default=None, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)
 
 
 class ContactRow(SQLModel, table=True):
     __tablename__ = "contact"
 
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     name: str
-    role: Optional[str] = None
-    email: Optional[str] = Field(default=None, sa_column=Column(EncryptedString))
-    email_hash: Optional[str] = Field(default=None, index=True)
+    role: str | None = None
+    email: str | None = Field(default=None, sa_column=Column(EncryptedString))
+    email_hash: str | None = Field(default=None, index=True)
     email_confidence: str = "unknown"
-    email_verified: Optional[bool] = None
-    linkedin: Optional[str] = None
-    company_id: Optional[int] = Field(default=None, foreign_key="company.id")
+    email_verified: bool | None = None
+    linkedin: str | None = None
+    company_id: int | None = Field(default=None, foreign_key="company.id")
     source: str = ""
     confidence_score: float = 0.0
     created_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)
@@ -175,19 +174,17 @@ class ContactRow(SQLModel, table=True):
 class EmailDraftRow(SQLModel, table=True):
     __tablename__ = "email_draft"
 
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     subject: str
     body: str = Field(sa_column=Column(EncryptedString))
-    recipient_email: Optional[str] = Field(
-        default=None, sa_column=Column(EncryptedString)
-    )
-    recipient_name: Optional[str] = None
-    job_id: Optional[int] = Field(default=None, foreign_key="job_posting.id")
+    recipient_email: str | None = Field(default=None, sa_column=Column(EncryptedString))
+    recipient_name: str | None = None
+    job_id: int | None = Field(default=None, foreign_key="job_posting.id")
     company: str = ""
     job_title: str = ""
     word_count: int = 0
-    gmail_draft_id: Optional[str] = None
-    sent_at: Optional[datetime] = Field(default=None, sa_type=UTCDateTime)
+    gmail_draft_id: str | None = None
+    sent_at: datetime | None = Field(default=None, sa_type=UTCDateTime)
     created_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)
 
 
@@ -197,14 +194,14 @@ class ApplicationRow(SQLModel, table=True):
         UniqueConstraint("job_dedup_key", "cv_profile_id", name="uq_application"),
     )
 
-    id: Optional[int] = Field(default=None, primary_key=True)
-    job_id: Optional[int] = Field(default=None, foreign_key="job_posting.id")
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: int | None = Field(default=None, foreign_key="job_posting.id")
     job_dedup_key: str = Field(default="", index=True)
-    cv_profile_id: Optional[int] = Field(default=None, foreign_key="cv_profile.id")
+    cv_profile_id: int | None = Field(default=None, foreign_key="cv_profile.id")
     status: ApplicationStatus = Field(default=ApplicationStatus.SAVED)
-    applied_at: Optional[datetime] = Field(default=None, sa_type=UTCDateTime)
-    next_follow_up_at: Optional[datetime] = Field(default=None, sa_type=UTCDateTime)
-    notes: Optional[str] = None
+    applied_at: datetime | None = Field(default=None, sa_type=UTCDateTime)
+    next_follow_up_at: datetime | None = Field(default=None, sa_type=UTCDateTime)
+    notes: str | None = None
     created_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)
     updated_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)
 
@@ -214,7 +211,7 @@ class SuppressionRow(SQLModel, table=True):
 
     __tablename__ = "suppression"
 
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     email_hash: str = Field(index=True, unique=True)
     reason: str = "opt_out"
     created_at: datetime = Field(default_factory=utc_now, sa_type=UTCDateTime)

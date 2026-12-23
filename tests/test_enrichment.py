@@ -43,6 +43,95 @@ def test_parse_salary_formats():
     assert parse_salary("") == (None, None, None)
 
 
+_NOTHING = (None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # What the boards send: Ashby summaries, Remotive free text.
+        ("$180K – $220K • 0.1% – 0.2% • Offers Equity", (180000, 220000, "USD")),
+        ("CA$100K – CA$140K • Offers Bonus", (100000, 140000, "CAD")),
+        ("$40,000 - $60,000", (40000, 60000, "USD")),
+        ("$80k-100k + equity", (80000, 100000, "USD")),
+        ("OTE $120k", (120000, 120000, "USD")),
+        ("80000-100000 USD/year", (80000, 100000, "USD")),
+        ("Annual salary: $130,000 to $150,000 plus bonus", (130000, 150000, "USD")),
+        # A unit written once covers both ends when the order still holds.
+        ("$60-80k", (60000, 80000, "USD")),
+        ("$60k-80", (60000, 80000, "USD")),
+        ("$60 - $80k", (60000, 80000, "USD")),
+        ("60-80K EUR", (60000, 80000, "EUR")),
+        ("$500 - $2k per week", (500, 2000, "USD")),
+        ("$60,000-80k", (60000, 80000, "USD")),
+        ("$60.5k to $75.25k", (60500, 75250, "USD")),
+        ("between $80,000 and $100,000", (80000, 100000, "USD")),
+        # An explicit currency beats the ambiguous dollar sign.
+        ("CAD $100,000 - $120,000", (100000, 120000, "CAD")),
+        ("AUD $90k-$110k", (90000, 110000, "AUD")),
+        ("$100,000 - $120,000 CAD", (100000, 120000, "CAD")),
+        ("CAD$100k", (100000, 100000, "CAD")),
+        ("C$100k - C$120k", (100000, 120000, "CAD")),
+        ("US$100k", (100000, 100000, "USD")),
+        ("$90k (SGD) per year", (90000, 90000, "SGD")),
+        ("Salary (€): 60,000 - 70,000", (60000, 70000, "EUR")),
+        ("R$120.000", (120000, 120000, None)),
+        ("£60,000 - $80,000", _NOTHING),
+        # Lakh / crore, including Indian digit grouping.
+        ("₹12-18 lakhs", (1200000, 1800000, "INR")),
+        ("₹8,00,000 - ₹12,00,000", (800000, 1200000, "INR")),
+        ("INR 1.5 - 2 crore", (15000000, 20000000, "INR")),
+        ("10-15 LPA", (1000000, 1500000, None)),
+        ("₹50k - 1 lakh per month", (50000, 100000, "INR")),
+        # Amounts are reported as stated: no period is converted.
+        ("$50/hour", (50, 50, "USD")),
+        ("$45.50/hr - $60/hr", (45.5, 60, "USD")),
+        ("€4,000 - €5,000 per month", (4000, 5000, "EUR")),
+        ("£65,000 per annum", (65000, 65000, "GBP")),
+        # Grouping other than the comma.
+        ("60.000 - 80.000 €", (60000, 80000, "EUR")),
+        ("€50.000,00", (50000, 50000, "EUR")),
+        ("CHF 100'000", (100000, 100000, "CHF")),
+        ("60 000 € - 70 000 €", (60000, 70000, "EUR")),
+        # The sign after the amount, as in Quebec: "K$" is no currency.
+        ("80k$", (80000, 80000, "USD")),
+        ("80 K$ - 100 K$ CAD", (80000, 100000, "CAD")),
+        # Open-ended offers name one bound only.
+        ("up to $120k", (None, 120000, "USD")),
+        ("$80k+", (80000, None, "USD")),
+        ("from £45,000", (45000, None, "GBP")),
+        ("100000 - 120000", (100000, 120000, None)),
+        # Nothing is better than a wrong number.
+        ("401k", _NOTHING),
+        ("401(k) matching", _NOTHING),
+        ("$120k - 401k match", _NOTHING),
+        ("5+ years", _NOTHING),
+        ("3-5 years", _NOTHING),
+        ("24/7", _NOTHING),
+        ("10-20%", _NOTHING),
+        ("$5M funding", _NOTHING),
+        ("$5-10M ARR", _NOTHING),
+        ("Raised $500k", _NOTHING),
+        ("$5,000 signing bonus", _NOTHING),
+        ("$100,000 + $20,000 bonus", _NOTHING),
+        ("2024-2025", _NOTHING),
+        ("01/02/2026", _NOTHING),
+        ("Req 123456", _NOTHING),
+        ("10,000 - 20,000 employees", _NOTHING),
+        ("$100-$20k", _NOTHING),
+        ("$100k New York, $140k San Francisco", _NOTHING),
+        ("$100k • $140k", _NOTHING),
+        ("$" + "9" * 400, _NOTHING),
+        (" " * 494 + "$100,000", _NOTHING),
+        ("Competitive", _NOTHING),
+        ("   ", _NOTHING),
+        (None, _NOTHING),
+    ],
+)
+def test_parse_salary_table(text, expected):
+    assert parse_salary(text) == expected
+
+
 def test_salary_enricher_backfills(session):
     JobRepository(session).upsert(
         JobPosting(title="Eng", company="Acme", salary_range="$100k - $120k"),
@@ -55,6 +144,34 @@ def test_salary_enricher_backfills(session):
     assert updated == 1
     row = JobRepository(session).list()[0]
     assert row.salary_min == 100000 and row.salary_max == 120000
+
+
+def test_salary_enricher_repairs_values_from_an_earlier_parse(session):
+    """Text is the source of truth where a posting has it: old misreads heal."""
+    jobs = JobRepository(session)
+    misread = jobs.upsert(
+        JobPosting(title="Eng", company="Acme", salary_range="CAD $60-80k"), "x", "1"
+    )
+    misread.salary_min, misread.salary_max = 60.0, 80000.0
+    misread.salary_currency = "USD"
+    not_pay = jobs.upsert(
+        JobPosting(title="PM", company="Acme", salary_range="401k"), "x", "2"
+    )
+    not_pay.salary_min = not_pay.salary_max = 401000.0
+    structured = jobs.upsert(JobPosting(title="SRE", company="Acme"), "x", "3")
+    structured.salary_min, structured.salary_currency = 90000.0, "GBP"
+    capped = jobs.upsert(
+        JobPosting(title="QA", company="Acme", salary_range="up to $90k"), "x", "4"
+    )
+    session.commit()
+
+    assert SalaryEnricher().enrich(session) == 3
+    assert (misread.salary_min, misread.salary_max) == (60000, 80000)
+    assert misread.salary_currency == "CAD"
+    assert not_pay.salary_min is None and not_pay.salary_max is None
+    assert (structured.salary_min, structured.salary_currency) == (90000, "GBP")
+    assert (capped.salary_min, capped.salary_max) == (None, 90000)
+    assert SalaryEnricher().enrich(session) == 0  # stable on the next refresh
 
 
 # --------------------------------------------------------------------------- #

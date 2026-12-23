@@ -9,12 +9,33 @@ and the pipeline.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 _NEW_GRAD = re.compile(
     r"\b(new ?grad|graduate|entry[- ]level|junior|early career)\b", re.I
 )
 _INTERN = re.compile(r"\b(intern|internship|co[- ]?op)\b", re.I)
 _SENIOR = re.compile(r"\b(senior|staff|principal|lead|manager|director)\b", re.I)
+
+_ACCENTS = re.compile(r"[\u0300-\u036f]+")
+
+
+def _fold(text: str) -> str:
+    """Drop case, width and accent differences: "zurich" finds "Zürich"."""
+    if text.isascii():
+        return text.casefold()
+    return _ACCENTS.sub("", unicodedata.normalize("NFKD", text).casefold())
+
+
+def matches_words(query: str, *fields: str | None) -> bool:
+    """True if every word of ``query`` occurs somewhere in ``fields``.
+
+    A plain text search, like a page's find box: words may be in any order, in
+    different fields or inside longer words ("java" also finds "JavaScript").
+    It says nothing about skill requirements. An empty query matches all.
+    """
+    text = _fold("\n".join(field for field in fields if field))
+    return all(word in text for word in re.split(r"[\s,;]+", _fold(query)))
 
 
 def is_new_grad(title: str, description: str = "") -> bool:

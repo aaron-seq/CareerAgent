@@ -5,7 +5,7 @@ A small state machine over :class:`ApplicationStatus` with:
 
 * validated kanban transitions (saved -> applied -> screening -> ...),
 * follow-up reminders (a due date set on "applied", queryable later),
-* duplicate-application prevention (same job dedup key + CV, still active),
+* duplicate-application prevention (same job dedup key + CV, including closed rows),
 * a company blacklist that blocks new applications.
 
 All persistence goes through the repositories from Phase 1.
@@ -14,6 +14,8 @@ All persistence goes through the repositories from Phase 1.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+
+from sqlalchemy.exc import IntegrityError
 
 from .db.repository import ApplicationRepository, CompanyRepository
 from .db.tables import ApplicationRow, ApplicationStatus, JobPostingRow
@@ -45,7 +47,7 @@ _ALLOWED: dict[ApplicationStatus, set[ApplicationStatus]] = {
     ApplicationStatus.WITHDRAWN: set(),
 }
 
-# Statuses that count as "actively in the pipeline" for dedup purposes.
+# Statuses that count as "actively in the pipeline" for reminder purposes.
 _ACTIVE = {
     ApplicationStatus.SAVED,
     ApplicationStatus.APPLIED,
@@ -55,16 +57,18 @@ _ACTIVE = {
 }
 
 # Statuses where a "follow up with the employer" reminder no longer makes
-# sense. REJECTED/WITHDRAWN are terminal; OFFER is still _ACTIVE (it blocks a
-# duplicate application) but the candidate is no longer chasing a reply --
-# the ball is in their court. SCREENING/INTERVIEW deliberately keep their
-# reminder: a candidate waiting on next steps after a screen or interview
-# should still be nudged to follow up.
+# sense. REJECTED/WITHDRAWN are terminal; OFFER is still _ACTIVE but the
+# candidate is no longer chasing a reply -- the ball is in their court.
+# SCREENING/INTERVIEW deliberately keep their reminder: a candidate waiting on
+# next steps after a screen or interview should still be nudged to follow up.
 _NO_FOLLOW_UP = {
     ApplicationStatus.OFFER,
     ApplicationStatus.REJECTED,
     ApplicationStatus.WITHDRAWN,
 }
+
+#: Longest single snooze; anything further out is a typo, not a reminder.
+MAX_SNOOZE_DAYS = 365
 
 
 def follow_up_applies(status: ApplicationStatus) -> bool:
@@ -77,7 +81,13 @@ class InvalidTransition(Exception):
 
 
 class DuplicateApplicationError(Exception):
-    pass
+    def __init__(self, existing: ApplicationRow) -> None:
+        self.application_id = existing.id
+        self.status = existing.status
+        super().__init__(
+            f"Application #{self.application_id} already exists "
+            f"for this job and CV ({self.status.value})."
+        )
 
 
 class BlacklistedCompanyError(Exception):
@@ -117,12 +127,17 @@ class TrackingService:
         if self.is_blacklisted(job.company_name):
             raise BlacklistedCompanyError(job.company_name)
         existing = self.apps.get_by_dedup(job.dedup_key, cv_profile_id)
-        if existing is not None and existing.status in _ACTIVE:
-            raise DuplicateApplicationError(
-                f"Already tracking an active application for '{job.title}' "
-                f"at '{job.company_name}'."
-            )
-        return self.apps.create(job, cv_profile_id=cv_profile_id)
+        if existing is not None:
+            raise DuplicateApplicationError(existing)
+        try:
+            with self.session.begin_nested():
+                return self.apps.create(job, cv_profile_id=cv_profile_id)
+        except IntegrityError:
+            # Another session added it between the lookup and the insert.
+            existing = self.apps.get_by_dedup(job.dedup_key, cv_profile_id)
+            if existing is None:
+                raise
+            raise DuplicateApplicationError(existing) from None
 
     def transition(
         self, app: ApplicationRow, new_status: ApplicationStatus
@@ -160,13 +175,22 @@ class TrackingService:
         ]
 
     def snooze_followup(self, app: ApplicationRow, days: int) -> ApplicationRow:
-        """Push the reminder out; a no-op for statuses that take no reminder."""
+        """Push the reminder out from now or its due date, whichever is later.
+
+        Counting from a due date already in the past would leave the reminder
+        overdue. A no-op for statuses that take no reminder; an unusable
+        ``days`` raises ``ValueError`` and leaves the reminder unchanged.
+        """
+        if type(days) is not int or not 1 <= days <= MAX_SNOOZE_DAYS:
+            raise ValueError(f"Choose a snooze of 1 to {MAX_SNOOZE_DAYS} whole days.")
         if not follow_up_applies(app.status):
             app.next_follow_up_at = None
             self.session.add(app)
             self.session.flush()
             return app
-        base = ensure_utc(app.next_follow_up_at) if app.next_follow_up_at else utc_now()
+        base = utc_now()
+        if app.next_follow_up_at:
+            base = max(base, ensure_utc(app.next_follow_up_at))
         app.next_follow_up_at = base + timedelta(days=days)
         self.session.add(app)
         self.session.flush()

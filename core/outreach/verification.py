@@ -9,8 +9,8 @@ if installed and otherwise reports MX as "unknown" (never a false positive).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional
 
 # Pragmatic RFC-5321-ish address syntax (not a full grammar, but rejects the
 # common invalid shapes).
@@ -20,14 +20,14 @@ _EMAIL_RE = re.compile(
 )
 
 # resolver(domain) -> list of MX hostnames (empty/None means "no MX").
-MxResolver = Callable[[str], Optional[list[str]]]
+MxResolver = Callable[[str], list[str] | None]
 
 
 @dataclass
 class VerificationResult:
     email: str
     syntax_ok: bool
-    has_mx: Optional[bool]  # None = not checked / unknown
+    has_mx: bool | None  # None = not checked / unknown
     deliverable: bool
 
     @property
@@ -41,7 +41,7 @@ class VerificationResult:
         return "ok"
 
 
-def _default_resolver(domain: str) -> Optional[list[str]]:
+def _default_resolver(domain: str) -> list[str] | None:
     try:
         import dns.resolver  # optional dependency
     except ImportError:

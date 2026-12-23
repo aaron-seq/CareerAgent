@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -309,7 +311,8 @@ def test_facade_reports_invalid_answers_instead_of_storing_them(temp_db):
     cv_id = facade.persist_cv(CV)
     result = facade.save_candidate_profile(cv_id, {"compensation": {"minimum": -5}})
     assert result["ok"] is False
-    assert "compensation.minimum" in result["error"]
+    # Shown on screen as it is, so it carries the form label, not the field path.
+    assert result["error"] == "Minimum pay fallback: enter 0 or more."
     assert facade.load_candidate_profile(cv_id) == CandidateProfile()
 
 
@@ -453,3 +456,103 @@ def test_eligibility_export_preserves_candidate_country_not_location():
     assert AUTHORIZATION_COUNTRY_KEY not in build_answers(candidate)
     candidate.work_authorization.country = "   "
     assert AUTHORIZATION_COUNTRY_KEY not in build_answers(candidate)
+
+
+@pytest.mark.parametrize("saved_cv", [False, True])
+@pytest.mark.parametrize(
+    "status", ["saved", "applied", "withdrawn", "rejected", "offer"]
+)
+def test_repeat_add_reports_existing_application(temp_db, saved_cv, status):
+    job_id = _job()
+    cv_id = facade.persist_cv(CV) if saved_cv else None
+    app_id = facade.add_to_pipeline(job_id, cv_id)["application_id"]
+    steps = {
+        "saved": [],
+        "withdrawn": ["withdrawn"],
+        "applied": ["applied"],
+        "rejected": ["applied", "rejected"],
+        "offer": ["applied", "screening", "interview", "offer"],
+    }
+    for step in steps[status]:
+        assert facade.advance_application(app_id, step)["ok"]
+    for _ in range(2):
+        result = facade.add_to_pipeline(job_id, cv_id)
+        assert not result["ok"]
+        assert result["application_id"] == app_id
+        assert result["status"] == status
+    assert len(facade.pipeline_board()[status]) == 1
+
+
+def test_legacy_closed_row_does_not_hide_active_application(temp_db):
+    from core.db.repository import ApplicationRepository, JobRepository
+
+    job_id = _job()
+    closed = facade.add_to_pipeline(job_id)["application_id"]
+    facade.advance_application(closed, "withdrawn")
+    with facade.get_session() as session:
+        job = JobRepository(session).get(job_id)
+        assert job is not None
+        active = ApplicationRepository(session).create(job).id
+    assert facade.add_to_pipeline(job_id)["application_id"] == active
+    first = facade.mark_applied(job_id)
+    assert first["application_id"] == active and first["changed"]
+    assert facade.mark_applied(job_id) == {**first, "changed": False}
+    assert facade.pipeline_board()["withdrawn"][0]["application_id"] == closed
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "reported"),
+    [
+        ("applied", "rejected", 0),  # a live application wins over a newer closed one
+        ("applied", "withdrawn", 0),
+        ("withdrawn", "saved", 1),
+        ("saved", "saved", 1),  # otherwise the newest is reported
+        ("rejected", "withdrawn", 1),
+    ],
+)
+def test_which_of_several_legacy_applications_is_reported(
+    temp_db, older, newer, reported
+):
+    """Without a CV the database allows several applications for one job."""
+    from core.db.repository import ApplicationRepository, JobRepository
+    from core.db.tables import ApplicationStatus
+
+    job_id = _job()
+    with facade.get_session() as session:
+        job = JobRepository(session).get(job_id)
+        assert job is not None
+        applications = ApplicationRepository(session)
+        ids = [
+            applications.create(job, status=ApplicationStatus(status)).id
+            for status in (older, newer)
+        ]
+    assert facade.add_to_pipeline(job_id)["application_id"] == ids[reported]
+
+
+@pytest.mark.parametrize("action", ["add_to_pipeline", "mark_applied"])
+def test_simultaneous_adds_of_one_job_report_the_same_application(
+    temp_db, monkeypatch, action
+):
+    """Both sessions look first and find nothing; only one insert can win."""
+    from core.db.repository import ApplicationRepository
+
+    job_id, cv_id = _job(), facade.persist_cv(CV)
+    both_looked = threading.Barrier(2, timeout=10)
+    create = ApplicationRepository.create
+
+    def create_after_both_looked(self, *args, **kwargs):
+        both_looked.wait()
+        return create(self, *args, **kwargs)
+
+    monkeypatch.setattr(ApplicationRepository, "create", create_after_both_looked)
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(getattr(facade, action), job_id, cv_id) for _ in "ab"]
+        results = [future.result() for future in futures]
+
+    assert len({result["application_id"] for result in results}) == 1
+    if action == "add_to_pipeline":
+        assert sorted(result["ok"] for result in results) == [False, True]
+        assert next(r for r in results if not r["ok"])["error"].startswith("duplicate")
+    else:
+        assert [result["status"] for result in results] == ["applied", "applied"]
+    assert sum(map(len, facade.pipeline_board().values())) == 1

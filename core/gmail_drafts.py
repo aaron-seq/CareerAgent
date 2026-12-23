@@ -6,16 +6,16 @@ Uses OAuth2 for authentication, never sends emails automatically
 import base64
 import logging
 import os
-import tempfile
 from email.mime.text import MIMEText
 from pathlib import Path
-from typing import Optional
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+from .atomic import atomic_write
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.compose"]
 
@@ -26,7 +26,7 @@ class GmailDraftClient:
     """Gmail API client for draft creation only"""
 
     def __init__(
-        self, credentials_path: Optional[str] = None, token_path: Optional[str] = None
+        self, credentials_path: str | None = None, token_path: str | None = None
     ):
         self.credentials_path = (
             credentials_path
@@ -77,29 +77,20 @@ class GmailDraftClient:
                 creds = flow.run_local_server(port=0)
 
             # Save credentials
-            token_path = Path(self.token_path)
-            with tempfile.NamedTemporaryFile(
-                dir=token_path.parent,
-                prefix=".careeragent-oauth-",
-                mode="w",
-                encoding="utf-8",
-                delete=False,
+            # The prefix is git- and docker-ignored: the token is plaintext.
+            with atomic_write(
+                Path(self.token_path), prefix=".careeragent-oauth-"
             ) as token:
-                temporary = Path(token.name)
-                token.write(creds.to_json())
-            try:
-                temporary.replace(token_path)
-            finally:
-                temporary.unlink(missing_ok=True)
+                token.write(creds.to_json().encode("utf-8"))
 
         try:
             self.service = build("gmail", "v1", credentials=creds)
             return True
         except Exception as e:
-            raise Exception(f"Failed to build Gmail service: {e}")
+            raise Exception(f"Failed to build Gmail service: {e}") from e
 
     def create_draft(
-        self, to: str, subject: str, body: str, sender: Optional[str] = None
+        self, to: str, subject: str, body: str, sender: str | None = None
     ) -> str:
         """Create a Gmail draft (does not send)"""
 
@@ -130,56 +121,6 @@ class GmailDraftClient:
             return draft_id
 
         except HttpError as error:
-            raise Exception(f"Gmail API error: {error}")
+            raise Exception(f"Gmail API error: {error}") from error
         except Exception as e:
-            raise Exception(f"Failed to create draft: {e}")
-
-    def list_drafts(self, max_results: int = 10) -> list:
-        """List existing drafts"""
-
-        if not self.service:
-            raise Exception("Not authenticated.")
-
-        try:
-            results = (
-                self.service.users()
-                .drafts()
-                .list(userId="me", maxResults=max_results)
-                .execute()
-            )
-
-            drafts = results.get("drafts", [])
-            return drafts
-
-        except HttpError as error:
-            raise Exception(f"Failed to list drafts: {error}")
-
-    def get_draft(self, draft_id: str) -> dict:
-        """Get draft by ID"""
-
-        if not self.service:
-            raise Exception("Not authenticated.")
-
-        try:
-            draft = (
-                self.service.users().drafts().get(userId="me", id=draft_id).execute()
-            )
-
-            return draft
-
-        except HttpError as error:
-            raise Exception(f"Failed to get draft: {error}")
-
-    def delete_draft(self, draft_id: str) -> bool:
-        """Delete a draft"""
-
-        if not self.service:
-            raise Exception("Not authenticated.")
-
-        try:
-            self.service.users().drafts().delete(userId="me", id=draft_id).execute()
-
-            return True
-
-        except HttpError as error:
-            raise Exception(f"Failed to delete draft: {error}")
+            raise Exception(f"Failed to create draft: {e}") from e

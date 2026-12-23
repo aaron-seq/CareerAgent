@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.llm import LLMError
 from core.models import CVProfile, Experience, JobPosting, Project
 from core.personalization import PersonalizationEngine
 
@@ -84,6 +85,12 @@ class TestCreatePersonalizationPlan:
         assert plan.anchor_project.name == "OpenPipe"  # first project in CV
         assert "Python" in plan.technical_hook
         assert plan.angle == "technical"
+
+    def test_provider_failure_is_reported_not_replaced_by_a_basic_plan(self):
+        llm = Mock()
+        llm.generate_json.side_effect = LLMError("Rate limit reached")
+        with pytest.raises(LLMError, match="Rate limit reached"):
+            PersonalizationEngine(llm).create_personalization_plan(_cv(), _job())
 
     def test_fallback_plan_with_no_projects_or_skills(self):
         llm = Mock()

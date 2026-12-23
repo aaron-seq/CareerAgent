@@ -1,52 +1,53 @@
-# CareerAgent Roadmap
+# Roadmap
 
-The original phases describe the project's history, not a completed checklist
-of every proposed tool or live integration. Follow [current status](PROGRESS.md),
-[open issues](https://github.com/aaron-seq/CareerAgent/issues) and the
-[private cleanup and bug-review Project](https://github.com/users/aaron-seq/projects/8)
-for active work. The [original plan and acceptance criteria](https://github.com/aaron-seq/CareerAgent/blob/627a8b34fcdce134a0a922665902b0855c147184/ROADMAP.md)
-remain available at an immutable revision.
+What the project is working on, what comes next and what it will not do. Issues
+hold the details and acceptance criteria. Order can change as people report
+problems; this is not a promise of dates.
 
-## Guiding principles
+CareerAgent is for **one person who wants to apply carefully**: find suitable
+jobs, prepare truthful material, and keep track, on their own computer.
 
-[CLAUDE.md](CLAUDE.md) owns the privacy, human-review, API-first and truthful
-candidate-data rules. [Contributing](CONTRIBUTING.md) owns validation and delivery.
+## Now: make the current workflow dependable
 
-## Phases
+Goal: nothing a person saves is lost, mislabeled or silently out of date.
 
-| Historical phase | Implemented scope / canonical reference |
+- Identity, storage, score, tracking and autofill fixes listed under
+  **Unreleased** in the [changelog](CHANGELOG.md).
+- A first tagged release, so people can install and report against a version.
+- Check autofill on a live Ashby form
+  ([#13](https://github.com/aaron-seq/CareerAgent/issues/13)) and Gmail drafts
+  with a real account ([#14](https://github.com/aaron-seq/CareerAgent/issues/14)).
+  Both need a person with the right account.
+
+## Next: trust in what the app says and stores
+
+| Work | Why | Issue |
+| --- | --- | --- |
+| Show which CV fact supports each generated sentence, and measure it on invented examples | A true number can still be attached to the wrong achievement | [#43](https://github.com/aaron-seq/CareerAgent/issues/43) |
+| Encrypt the remaining names, links, subjects and notes in the database | CV text is encrypted but these labels are not | [#42](https://github.com/aaron-seq/CareerAgent/issues/42) |
+| Send the last direct calls in `app.py` through `core/facade.py` | One tested entry point; useful with or without a new interface | [#12](https://github.com/aaron-seq/CareerAgent/issues/12) |
+
+## Later: only if the need is shown
+
+| Idea | What would justify it | Issue |
+| --- | --- | --- |
+| Replace Streamlit with React and FastAPI | #12 finished, plus reported problems that Streamlit cannot solve. It would replace every screen and add a second language to maintain. | [#78](https://github.com/aaron-seq/CareerAgent/issues/78) |
+| Hosting for more than one person | Real demand. It first needs login, separate data per person and limits on which addresses the app may fetch. | [#41](https://github.com/aaron-seq/CareerAgent/issues/41) |
+
+## Not planned
+
+| Idea | Why not |
 | --- | --- |
-| 0 — Foundation | [Conventions and required checks](CONTRIBUTING.md). |
-| 1 — Data layer | SQLModel, Alembic and encrypted payloads; [operations and recovery](docs/OPERATIONS.md). |
-| 2–3 — Ingestion and extraction | ATS/aggregator sources, JSON-LD and polite fetching; [component contracts](ARCHITECTURE.md). |
-| 4 — Matching | In-process embeddings, deduplication and explainable scoring; [architecture decisions](docs/adr/). |
-| 5 — Resume tooling | Structured CVs, truthful tailoring, ATS checks, PDF preview and Overleaf-compatible export; [usage](docs/USAGE.md#build-a-cv-and-improve-its-readiness). |
-| 6 — Application tracking | Pipeline states and follow-ups; [usage](docs/USAGE.md#your-first-application). |
-| 7 — Outreach | Compliance-gated Gmail drafts; [operational limits](docs/OPERATIONS.md). |
-| 8 — Autofill | Human-reviewed browser extension; [contract and verification limits](extension/README.md). |
-| 9 — Enrichment and alerts | Dataset-backed signals and digest tooling; [dataset setup](core/enrichment/data/README.md). |
-| 10 — Analytics and operations | Funnel/interview tooling and container checks; [architecture](ARCHITECTURE.md) and [operations](docs/OPERATIONS.md). |
+| Submitting applications without a person | The person must check what is sent in their name. |
+| Automating LinkedIn, Indeed, Glassdoor or bot-protected sites | Terms prohibit it and it puts the person's account at risk. See [job sources](docs/JOB_SOURCES.md#not-supported-on-purpose). |
+| Adding skills or experience to match a job | The app only reorders what the person wrote. |
+| Using a language model to guess unknown form fields | A wrong answer is worse than a blank one that is clearly marked. |
+| A/B testing of CV variants | One person's applications are too few to compare fairly, and nothing in the app used the unfinished code ([#35](https://github.com/aaron-seq/CareerAgent/issues/35)). |
 
-## Implementation status (2026-07-23)
+## Suggest something
 
-This anchor preserves the historical status URL. Current code uses
-BeautifulSoup/stdlib JSON for JSON-LD, in-process vectors rather than pgvector,
-and fpdf2 for PDF export rather than RenderCV. The base install uses hashing;
-the optional sentence-transformers backend is preferred when available.
-The original extruct, Jina/Crawl4AI,
-reply-detection and LLM autofill proposals are not delivered capabilities.
+[Open a feature request](https://github.com/aaron-seq/CareerAgent/issues/new/choose)
+and describe what you were trying to do. Real examples change this page.
 
-Live-provider, browser and deployment acceptance must be assessed separately
-from mocked tests. See [CV/API evidence](docs/CV_VALIDATION.md),
-[browser evidence](docs/PRODUCT_UX_REVIEW_2026-10-19.md),
-[security prerequisites](docs/SECURITY_AUDIT.md) and
-[autofill gaps #13](https://github.com/aaron-seq/CareerAgent/issues/13).
-[A/B variant tracking #35](https://github.com/aaron-seq/CareerAgent/issues/35)
-still lacks a producing/consuming workflow. Historical phase checkmarks did
-not establish production readiness.
-
-## Definition of done (every phase)
-
-Use the maintained [definition of done](CLAUDE.md#definition-of-done) and
-[PR requirements](CONTRIBUTING.md#pull-requests). Record actual checks and
-remaining acceptance gaps on the issue/PR; do not infer them from phase labels.
+The [original phased plan](https://github.com/aaron-seq/CareerAgent/blob/627a8b34fcdce134a0a922665902b0855c147184/ROADMAP.md)
+is kept in Git history.

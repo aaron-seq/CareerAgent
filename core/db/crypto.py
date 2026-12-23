@@ -24,7 +24,6 @@ import os
 import tempfile
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
 
 from cryptography.fernet import Fernet
 from sqlalchemy import String, TypeDecorator
@@ -47,12 +46,13 @@ def _get_key() -> bytes:
         path = Path(os.environ.get("CAREERAGENT_KEY_PATH") or ".careeragent_key")
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
+            file = tempfile.NamedTemporaryFile(
                 dir=path.parent, prefix=".careeragent-key-", delete=False
-            ) as file:
-                temporary = Path(file.name)
-                file.write(Fernet.generate_key())
+            )
+            temporary = Path(file.name)
             try:
+                with file:
+                    file.write(Fernet.generate_key())
                 os.link(temporary, path)
             except FileExistsError:
                 pass  # another process published its complete key first
@@ -67,14 +67,14 @@ def _get_cipher() -> Fernet:
     return Fernet(_get_key())
 
 
-def encrypt(value: Optional[str]) -> Optional[str]:
+def encrypt(value: str | None) -> str | None:
     """Encrypt a string, returning URL-safe base64 ciphertext (or None)."""
     if value is None:
         return None
     return _get_cipher().encrypt(value.encode("utf-8")).decode("ascii")
 
 
-def decrypt(token: Optional[str]) -> Optional[str]:
+def decrypt(token: str | None) -> str | None:
     """Decrypt ciphertext produced by :func:`encrypt` (or None)."""
     if token is None:
         return None
@@ -115,8 +115,8 @@ class EncryptedString(TypeDecorator):
     impl = String
     cache_ok = True
 
-    def process_bind_param(self, value: Optional[str], dialect) -> Optional[str]:
+    def process_bind_param(self, value: str | None, dialect) -> str | None:
         return encrypt(value)
 
-    def process_result_value(self, value: Optional[str], dialect) -> Optional[str]:
+    def process_result_value(self, value: str | None, dialect) -> str | None:
         return decrypt(value)

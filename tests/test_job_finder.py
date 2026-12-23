@@ -1,14 +1,17 @@
 """Tests for JobFinder (DuckDuckGo-backed job discovery)
 
-External APIs (DuckDuckGo, requests, LLM) are mocked per CLAUDE.md -- no
+External APIs (DuckDuckGo, web pages, LLM) are mocked per CLAUDE.md -- no
 live network calls in the checked-in suite.
 """
 
 from unittest.mock import Mock, patch
 
 import pytest
+import respx
 
+from core.fetching import RobotsDisallowed
 from core.job_finder import JobFinder
+from core.llm import CloudLLMClient, LLMError, LocalLLMClient
 from core.models import JobPosting, SearchQuery
 
 
@@ -141,34 +144,76 @@ class TestSearchJobs:
             finder.search_jobs(SearchQuery(query="engineer"))
 
 
+def _page(html: str) -> Mock:
+    return Mock(get=Mock(return_value=Mock(text=html)))
+
+
 class TestFetchJobDetails:
-    @patch("core.job_finder.requests.get")
-    def test_parses_job_details_via_llm(self, mock_get):
+    @respx.mock
+    def test_parses_job_details_via_llm(self):
         finder, llm = _finder()
-        mock_get.return_value = Mock(
-            status_code=200,
-            text="<html><body>Great job posting text</body></html>",
+        robots = respx.get("https://jobs.test/robots.txt").respond(404)
+        page = respx.get("https://jobs.test/1").respond(
+            text="<html><body>Great job posting text</body></html>"
         )
-        mock_get.return_value.raise_for_status = Mock()
         llm.generate_json.return_value = {
             "title": "Backend Engineer",
-            "company": "Anthropic",
+            "company": "Example Co",
             "requirements": ["Python"],
         }
-        job = finder.fetch_job_details("https://anthropic.com/jobs/1")
+        job = finder.fetch_job_details("https://jobs.test/1")
         assert isinstance(job, JobPosting)
         assert job.title == "Backend Engineer"
-        assert job.url == "https://anthropic.com/jobs/1"
+        assert job.url == "https://jobs.test/1"
+        # The site can see who is asking; it used to be told "Mozilla/5.0".
+        for route in (robots, page):
+            assert "CareerAgent" in route.calls.last.request.headers["user-agent"]
 
-    @patch("core.job_finder.requests.get", side_effect=Exception("timeout"))
-    def test_returns_none_on_fetch_failure(self, _mock_get):
+    @respx.mock
+    def test_a_page_closed_to_robots_is_not_read(self):
+        finder, llm = _finder()
+        respx.get("https://jobs.test/robots.txt").respond(
+            text="User-agent: *\nDisallow: /"
+        )
+        page = respx.get("https://jobs.test/1").respond(text="secret")
+        with pytest.raises(RobotsDisallowed):
+            finder.fetch_job_details("https://jobs.test/1")
+        assert not page.called
+        assert not llm.generate_json.called
+
+    def test_returns_none_on_fetch_failure(self):
         finder, _llm = _finder()
+        finder.fetcher = Mock(get=Mock(side_effect=Exception("timeout")))
         assert finder.fetch_job_details("https://x.test/1") is None
 
-    @patch("core.job_finder.requests.get")
-    def test_returns_none_on_llm_failure(self, mock_get):
+    def test_returns_none_on_llm_failure(self):
         finder, llm = _finder()
-        mock_get.return_value = Mock(status_code=200, text="<html></html>")
-        mock_get.return_value.raise_for_status = Mock()
+        finder.fetcher = _page("<html></html>")
         llm.generate_json.side_effect = Exception("bad json")
         assert finder.fetch_job_details("https://x.test/1") is None
+
+    @patch("core.llm.requests.post")
+    def test_provider_error_reaches_the_user_and_not_the_log(self, mock_post, caplog):
+        """A rate limit is not a failed page fetch; say what to do about it."""
+        mock_post.return_value = Mock(status_code=429, headers={})
+        with patch("core.job_finder.DDGS"):
+            finder = JobFinder(CloudLLMClient(api_key="synthetic-key"))
+        finder.fetcher = _page("<p>Engineer at Example</p>")
+
+        url = "https://user:pa55@jobs.example.com/1?token=s3cr3t"
+        with pytest.raises(LLMError, match="rate limit hit. Wait for the quota") as e:
+            finder.fetch_job_details(url)
+
+        for text in (str(e.value), caplog.text):
+            assert "s3cr3t" not in text
+            assert "pa55" not in text
+
+    def test_unusable_model_output_is_still_handled(self):
+        with patch("core.job_finder.DDGS"):
+            finder = JobFinder(LocalLLMClient())
+        finder.fetcher = _page("<p>Engineer</p>")
+        with (
+            patch("core.llm.time.sleep"),
+            patch.object(finder.llm, "generate_text", return_value="not JSON"),
+        ):
+            assert finder.fetch_job_details("https://x.test/1") is None

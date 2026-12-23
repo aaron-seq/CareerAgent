@@ -8,11 +8,13 @@ create_draft() refuses to run before authenticate() -- both are exercised
 here.
 """
 
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 from googleapiclient.errors import HttpError
 
+from core.atomic import atomic_write
 from core.gmail_drafts import GmailDraftClient
 
 
@@ -58,6 +60,43 @@ class TestAuthenticate:
         assert client.service is not None
         assert (tmp_path / "token.json").read_text() == "{}"
         assert (tmp_path / "token.json").stat().st_mode & 0o777 == 0o600
+
+    @patch("core.gmail_drafts.build")
+    @patch("core.gmail_drafts.InstalledAppFlow")
+    def test_staged_token_has_a_name_that_git_and_docker_ignore(
+        self, mock_flow_cls, _build, tmp_path
+    ):
+        """The token is plaintext, and a killed process leaves its staged copy."""
+        (tmp_path / "credentials.json").write_text("{}")
+        flow = mock_flow_cls.from_client_secrets_file.return_value
+        flow.run_local_server.return_value.to_json.return_value = "{}"
+        client = _client(
+            credentials_path=str(tmp_path / "credentials.json"),
+            token_path=str(tmp_path / "token.json"),
+        )
+        with patch("core.gmail_drafts.atomic_write", wraps=atomic_write) as write:
+            client.authenticate()
+        root = Path(__file__).resolve().parents[1]
+        for ignore in (".gitignore", ".dockerignore"):
+            patterns = (root / ignore).read_text(encoding="utf-8").split()
+            assert f"{write.call_args.kwargs['prefix']}*" in patterns
+
+    @patch("core.gmail_drafts.InstalledAppFlow")
+    def test_interrupted_token_write_leaves_no_token_material(
+        self, mock_flow_cls, tmp_path, disk_full
+    ):
+        """The token is plaintext, so a truncated copy must not be left over."""
+        credentials = tmp_path / "credentials.json"
+        credentials.write_text("{}")
+        flow = mock_flow_cls.from_client_secrets_file.return_value
+        flow.run_local_server.return_value.to_json.return_value = "synthetic" * 20_000
+
+        client = _client(
+            credentials_path=str(credentials), token_path=str(tmp_path / "token.json")
+        )
+        with disk_full(), pytest.raises(OSError):
+            client.authenticate()
+        assert list(tmp_path.iterdir()) == [credentials]
 
     @patch("core.gmail_drafts.build", side_effect=Exception("build failed"))
     @patch("core.gmail_drafts.InstalledAppFlow")
@@ -114,48 +153,3 @@ class TestCreateDraft:
 
         with pytest.raises(Exception, match="Gmail API error"):
             client.create_draft("to@example.com", "Subject", "Body")
-
-
-class TestListGetDeleteDraft:
-    def test_list_drafts_refuses_without_authentication(self):
-        client = _client()
-        with pytest.raises(Exception, match="Not authenticated"):
-            client.list_drafts()
-
-    def test_list_drafts_returns_list(self):
-        client = _client()
-        client.service = Mock()
-        client.service.users().drafts().list().execute.return_value = {
-            "drafts": [{"id": "d1"}, {"id": "d2"}]
-        }
-        drafts = client.list_drafts()
-        assert len(drafts) == 2
-
-    def test_get_draft_refuses_without_authentication(self):
-        client = _client()
-        with pytest.raises(Exception, match="Not authenticated"):
-            client.get_draft("d1")
-
-    def test_get_draft_returns_draft(self):
-        client = _client()
-        client.service = Mock()
-        client.service.users().drafts().get().execute.return_value = {"id": "d1"}
-        assert client.get_draft("d1") == {"id": "d1"}
-
-    def test_delete_draft_refuses_without_authentication(self):
-        client = _client()
-        with pytest.raises(Exception, match="Not authenticated"):
-            client.delete_draft("d1")
-
-    def test_delete_draft_returns_true_on_success(self):
-        client = _client()
-        client.service = Mock()
-        client.service.users().drafts().delete().execute.return_value = {}
-        assert client.delete_draft("d1") is True
-
-    def test_delete_draft_wraps_http_error(self):
-        client = _client()
-        client.service = Mock()
-        client.service.users().drafts().delete().execute.side_effect = _http_error()
-        with pytest.raises(Exception, match="Failed to delete draft"):
-            client.delete_draft("d1")

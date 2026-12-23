@@ -8,10 +8,12 @@ deterministic; delivery lives in :mod:`core.alerting.emitters`.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from xml.sax.saxutils import escape
 
+from ..matching import rank_jobs
 from ..normalize import utc_now
 
 
@@ -34,6 +36,13 @@ class Digest:
         if not self.items:
             return "# CareerAgent digest\n\nNo new matching jobs.\n"
         lines = ["# CareerAgent digest", ""]
+        unscored = sum(it.score is None for it in self.items)
+        if unscored:
+            lines += [
+                f"_{unscored} of these {len(self.items)} jobs have no current match "
+                "score. Re-score matches in Pipeline._",
+                "",
+            ]
         for it in self.items:
             score = f" ({it.score:.0f}% match)" if it.score is not None else ""
             link = f"[{it.title}]({it.url})" if it.url else it.title
@@ -68,10 +77,17 @@ class Digest:
         return "".join(parts)
 
 
-def build_digest(job_rows, limit: int = 10) -> Digest:
-    """Top ``limit`` non-duplicate rows by match score."""
-    candidates = [r for r in job_rows if not getattr(r, "is_duplicate", False)]
-    candidates.sort(key=lambda r: r.match_score or 0, reverse=True)
+def build_digest(
+    job_rows, limit: int = 10, stale: Collection[int | None] = ()
+) -> Digest:
+    """Top ``limit`` non-duplicate rows by match score.
+
+    ``stale`` holds the ids whose stored score is out of date; those jobs are
+    listed after the scored ones and carry no score.
+    """
+    candidates = rank_jobs(
+        (r for r in job_rows if not getattr(r, "is_duplicate", False)), stale
+    )
     items = []
     for row in candidates[:limit]:
         salary = None
@@ -85,7 +101,7 @@ def build_digest(job_rows, limit: int = 10) -> Digest:
                 title=row.title,
                 company=row.company_name,
                 url=row.url,
-                score=row.match_score,
+                score=None if row.id in stale else row.match_score,
                 location=row.location,
                 salary=salary,
             )

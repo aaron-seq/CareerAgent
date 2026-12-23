@@ -24,7 +24,6 @@ import csv
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from ..normalize import normalize_company_name
 
@@ -38,11 +37,11 @@ DEFAULT_DATASET_PATH = Path(
 
 @dataclass
 class CompanySignal:
-    glassdoor_rating: Optional[float] = None
-    had_layoffs: Optional[bool] = None
+    glassdoor_rating: float | None = None
+    had_layoffs: bool | None = None
 
 
-def _parse_bool(value: str | None) -> Optional[bool]:
+def _parse_bool(value: str | None) -> bool | None:
     if value is None:
         return None
     text = str(value).strip().lower()
@@ -53,7 +52,7 @@ def _parse_bool(value: str | None) -> Optional[bool]:
     return None  # blank or unrecognized -> unknown, not False
 
 
-def _parse_float(value: str | None) -> Optional[float]:
+def _parse_float(value: str | None) -> float | None:
     if value is None or not str(value).strip():
         return None
     try:
@@ -101,7 +100,7 @@ class CompanyEnricher:
     def loaded(self) -> bool:
         return self._signals is not None
 
-    def lookup(self, company_name: str) -> Optional[CompanySignal]:
+    def lookup(self, company_name: str) -> CompanySignal | None:
         if self._signals is None:
             return None
         return self._signals.get(normalize_company_name(company_name))

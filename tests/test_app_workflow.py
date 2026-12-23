@@ -3,13 +3,14 @@
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from core import facade
 from core.db import get_session
 from core.db.repository import JobRepository
 from core.llm import LocalLLMClient
-from core.models import CVProfile, EmailDraft, JobPosting
+from core.models import CVProfile, EmailDraft, JobPosting, PersonalizationPlan
 from core.storage import LocalStorage
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
@@ -52,7 +53,10 @@ def _draft_studio(tmp_path, **state):
             JobPosting(title="Engineer", company="Beta"),
         ],
         current_draft=EmailDraft(
-            subject="Alpha subject", body="Alpha body", company="Alpha"
+            subject="Alpha subject",
+            body="Alpha body",
+            company="Alpha",
+            personalization_plan=PersonalizationPlan(),  # as AI drafts have
         ),
         **state,
     )
@@ -76,6 +80,40 @@ def test_switch_jobs_isolates_drafts_and_restores_edited_content(temp_db, tmp_pa
     assert _area(app, "Body").value == "Edited Alpha body"
     assert _input(app, "Recipient Email").value == "alpha@example.test"
     assert app.session_state["current_draft"].company == "Alpha"
+
+
+LAST_EDITS = {
+    "Subject": "Late subject",
+    "Body": "Late body",
+    "Letter": "Late letter",
+    "Recipient Name": "Rae Recruiter",
+    "Recipient Email": "rae@example.test",
+}
+
+
+@pytest.mark.parametrize("leave", ["nav_pipeline", "draft_job_selection"])
+def test_an_edit_made_just_before_leaving_draft_studio_is_kept(
+    temp_db, tmp_path, monkeypatch, leave
+):
+    """The edit and the click arrive in one rerun, which draws another page."""
+    letter = {"letter": "First letter", "cited_metrics": [], "gaps": []}
+    monkeypatch.setattr(facade, "cover_letter_for_job", Mock(return_value=letter))
+    app = _draft_studio(tmp_path)
+    _button(app, "Draft cover letter").click().run()
+    fields = [*app.text_input, *app.text_area]
+    for field in fields:
+        if field.label in LAST_EDITS:
+            field.set_value(LAST_EDITS[field.label])
+    if leave == "nav_pipeline":
+        app.button(key=leave).click().run()
+        app.button(key="nav_draft").click().run()
+    else:
+        app.selectbox(key=leave).set_value(1).run()
+        app.selectbox(key=leave).set_value(0).run()
+    assert not app.exception
+    kept = {field.label: field.value for field in [*app.text_input, *app.text_area]}
+    assert {label: kept[label] for label in LAST_EDITS} == LAST_EDITS
+    assert app.session_state["current_draft"].body == "Late body"
 
 
 def test_new_generation_replaces_existing_editor_values(temp_db, tmp_path, monkeypatch):
@@ -111,6 +149,51 @@ def test_regeneration_replaces_existing_editor_values(temp_db, tmp_path, monkeyp
     assert not app.exception
     assert _input(app, "Subject").value == "New angle"
     assert _area(app, "Body").value == "Regenerated body"
+
+
+def test_the_chosen_job_stays_chosen_after_visiting_other_pages(temp_db, tmp_path):
+    app = _draft_studio(tmp_path)
+    app.selectbox(key="draft_job_selection").set_value(1).run()
+    app.button(key="nav_discovery").click().run()
+    app.button(key="nav_draft").click().run()
+    assert app.selectbox(key="draft_job_selection").value == 1
+
+    # Removing the job above it must not hand its place to another job.
+    app.button(key="nav_discovery").click().run()
+    app.button(key="remove_0").click().run()
+    app.button(key="nav_draft").click().run()
+    assert not app.exception
+    assert any("Beta" in item.value for item in app.markdown)
+    assert app.selectbox(key="draft_job_selection").value == 0
+
+
+def test_jobs_to_draft_for_show_their_place(temp_db, tmp_path):
+    """Otherwise a message can be written for the same title in the wrong city."""
+    app = _draft_studio(tmp_path)
+    app.session_state["selected_jobs"] = [
+        JobPosting(title="Engineer", company="Acme", location=place)
+        for place in ("Berlin", "Munich", None)
+    ]
+    app.run()
+    assert app.selectbox(key="draft_job_selection").options == [
+        "Engineer at Acme (Berlin)",
+        "Engineer at Acme (Munich)",
+        "Engineer at Acme",
+    ]
+
+
+def test_removing_a_later_or_the_chosen_job_leaves_a_usable_choice(temp_db, tmp_path):
+    jobs = [JobPosting(title="Engineer", company=name) for name in "ABC"]
+    for chosen, removed, expected in ((1, 2, "B"), (1, 1, "A"), (2, 0, "C")):
+        app = _draft_studio(tmp_path)
+        app.session_state["selected_jobs"] = list(jobs)
+        app.run()
+        app.selectbox(key="draft_job_selection").set_value(chosen).run()
+        app.button(key="nav_discovery").click().run()
+        app.button(key=f"remove_{removed}").click().run()
+        app.button(key="nav_draft").click().run()
+        assert not app.exception
+        assert f"**Company:** {expected}" in [item.value for item in app.markdown]
 
 
 def test_cover_and_tailored_resume_stay_with_their_job(temp_db, tmp_path, monkeypatch):
@@ -266,8 +349,11 @@ def test_pipeline_prepares_api_job_and_tailors_without_a_model(temp_db, tmp_path
     app = _app(
         tmp_path, "pipeline", cv_profile=CVProfile(name="Candidate", skills=["Python"])
     )
-    assert any("remoteok" in caption.value for caption in app.caption)
-    assert any("RemoteOK" in caption.value for caption in app.caption)
+    captions = [caption.value for caption in app.caption]
+    assert "Source: RemoteOK" in captions  # the board's name, as in the filter
+    assert any(
+        "RemoteOK" in caption for caption in captions if "Source:" not in caption
+    )
     app.button(key=f"prepare_{job_id}").click().run()
     assert not app.exception
     assert app.session_state["page"] == "draft"
@@ -361,6 +447,15 @@ def test_preferences_survive_navigation(temp_db, tmp_path):
     assert _area(app, "Target Roles (one per line)").value == "Platform Engineer"
 
 
+def test_pasted_cv_text_survives_a_look_at_another_page(temp_db, tmp_path):
+    app = _app(tmp_path)
+    _area(app, "Paste CV text").set_value("Synthetic nurse, five years")
+    app.button(key="nav_pipeline").click().run()
+    app.button(key="nav_onboarding").click().run()
+    assert not app.exception
+    assert _area(app, "Paste CV text").value == "Synthetic nurse, five years"
+
+
 def test_removing_selected_job_resets_invalid_draft_selection(temp_db, tmp_path):
     app = _draft_studio(tmp_path)
     app.selectbox(key="draft_job_selection").set_value(1).run()
@@ -385,13 +480,13 @@ def test_restored_cv_automatically_updates_previous_candidate_scores(temp_db, tm
         )
     )
     facade.refresh_matches(first)
-    first_score = facade.top_jobs()[0]["score"]
+    first_score = facade.top_jobs(cv=first)[0]["score"]
     facade.persist_cv(second)
     app = _app(tmp_path, cv_profile=first)
     _button(app, "Use this CV").click().run()
     assert not app.exception
     assert app.session_state["cv_profile"] == second
-    assert facade.top_jobs()[0]["score"] < first_score
+    assert facade.top_jobs(cv=second)[0]["score"] < first_score
     assert not app.session_state["match_refresh_warning"]
 
 
@@ -503,3 +598,55 @@ def test_smartrecruiters_import_can_continue_a_partial_board(
         "smartrecruiters", "SyntheticBoard", "", offset=100, max_jobs=3
     )
     assert any("resume at offset 103" in warning.value for warning in app.warning)
+
+
+def test_pipeline_repeat_add_shows_closed_application(temp_db, tmp_path):
+    job_id = facade.persist_manual_job(JobPosting(title="Engineer", company="Acme"))
+    app_id = facade.add_to_pipeline(job_id)["application_id"]
+    assert facade.advance_application(app_id, "withdrawn")["ok"]
+    app = _app(tmp_path, "pipeline")
+    _button(app, "Add to pipeline").click().run()
+    assert not app.exception
+    assert any(
+        f"#{app_id}" in notice.value and "withdrawn" in notice.value
+        for notice in app.warning
+    )
+    app.run()
+    assert not app.exception
+    assert len(facade.pipeline_board()["withdrawn"]) == 1
+    assert not facade.pipeline_board()["saved"]
+
+
+def test_failed_local_save_adds_no_history_and_a_retry_adds_it_once(
+    temp_db, tmp_path, monkeypatch
+):
+    """Issue #92: history grew before the write, which could then fail."""
+    app = _draft_studio(tmp_path)
+    storage = app.session_state["storage"]
+    real = storage.save_email_draft
+    monkeypatch.setattr(
+        storage,
+        "save_email_draft",
+        Mock(side_effect=OSError("Synthetic storage failure")),
+    )
+    # The edit and the click reach the app together, as they do in a browser.
+    _area(app, "Body").set_value("Edited before saving")
+    _button(app, "Save Local").click().run()
+    assert not app.exception
+    assert app.session_state["draft_history"] == []
+    assert storage.list_email_drafts() == []
+    [error] = [item.value for item in app.error]
+    assert "could not be saved" in error and "Synthetic" not in error
+    assert not app.success
+    assert _area(app, "Body").value == "Edited before saving"
+
+    monkeypatch.setattr(storage, "save_email_draft", real)
+    _button(app, "Save Local").click().run()
+    assert not app.exception
+    assert not app.error
+    assert any("Draft saved" in item.value for item in app.success)
+    assert len(app.session_state["draft_history"]) == 1
+    [filename] = storage.list_email_drafts()
+    assert storage.load_email_draft(filename).body == "Edited before saving"
+    drafts = next(m for m in app.metric if m.label == "Drafts Created")
+    assert drafts.value == "1"

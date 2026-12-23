@@ -99,14 +99,17 @@ def test_unknown_check_fails_before_running(monkeypatch):
 
 def test_docker_smoke_cleans_up_only_its_container(monkeypatch):
     calls = []
+    health = iter(["starting", "healthy"])
 
     def docker(*args):
         calls.append(args)
-        stdout = "true" if args[0] == "inspect" else "ok"
+        stdout = f"true {next(health)}" if args[0] == "inspect" else "ok"
         return subprocess.CompletedProcess(args, 0, stdout=stdout)
 
     monkeypatch.setattr(smoke_docker, "_docker", docker)
+    monkeypatch.setattr(smoke_docker.time, "sleep", lambda _: None)
     assert smoke_docker.main(["--image", "synthetic:check"]) == 0
+    assert next(health, None) is None, "it must wait for a healthy container"
     app_call = next(call for call in calls if smoke_docker.APP_SMOKE in call)
     name = app_call[app_call.index("--name") + 1]
     volume = calls[0][-1]
@@ -152,9 +155,19 @@ def test_docker_smoke_cleans_up_when_app_screen_crashes(monkeypatch):
     assert calls[-1][:2] == ("volume", "rm")
 
 
+def test_docker_smoke_fails_when_the_container_stays_unhealthy(monkeypatch, capsys):
+    def docker(*args):
+        return subprocess.CompletedProcess(args, 0, stdout="true unhealthy")
+
+    monkeypatch.setattr(smoke_docker, "_docker", docker)
+    monkeypatch.setattr(smoke_docker.time, "sleep", lambda _: None)
+    assert smoke_docker.main([]) == 1
+    assert "did not become healthy" in capsys.readouterr().err
+
+
 def test_docker_smoke_reports_early_exit(monkeypatch, capsys):
     def docker(*args):
-        return subprocess.CompletedProcess(args, 0, stdout="false")
+        return subprocess.CompletedProcess(args, 0, stdout="false starting")
 
     monkeypatch.setattr(smoke_docker, "_docker", docker)
     assert smoke_docker.main([]) == 1
@@ -191,7 +204,9 @@ def test_digest_no_channel_succeeds_without_delivery(
         send_digest.httpx, "Client", lambda: pytest.fail("delivery attempted")
     )
     assert send_digest.main([]) == 0
-    assert "No delivery channel configured" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "No delivery channel configured" in captured.err
+    assert captured.out == ""  # only --dry-run prints the jobs
 
 
 def test_digest_database_error_hides_connection_details(

@@ -3,7 +3,6 @@ WhatsApp integration for click-to-chat links
 Generates URL-encoded WhatsApp Web links with pre-filled messages
 """
 
-from typing import Optional
 from urllib.parse import quote
 
 
@@ -13,9 +12,7 @@ class WhatsAppClient:
     def __init__(self):
         self.base_url = "https://wa.me"
 
-    def create_click_to_chat_url(
-        self, message: str, phone: Optional[str] = None
-    ) -> str:
+    def create_click_to_chat_url(self, message: str, phone: str | None = None) -> str:
         """
         Create WhatsApp click-to-chat URL with pre-filled message
 
@@ -51,7 +48,3 @@ class WhatsAppClient:
 
         # Phone should be 10-15 digits (country code + number)
         return 10 <= len(clean) <= 15
-
-    def format_phone_number(self, phone: str) -> str:
-        """Format phone number for WhatsApp (remove special chars)"""
-        return "".join(filter(str.isdigit, phone))

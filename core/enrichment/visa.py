@@ -24,7 +24,6 @@ from __future__ import annotations
 import csv
 import os
 from pathlib import Path
-from typing import Optional
 
 from ..normalize import normalize_company_name
 
@@ -113,7 +112,7 @@ class VisaSponsorFilter:
     def __len__(self) -> int:
         return len(self._sponsors) if self._sponsors else 0
 
-    def is_sponsor(self, company_name: str) -> Optional[bool]:
+    def is_sponsor(self, company_name: str) -> bool | None:
         """True / False when a register is loaded; ``None`` when unknown."""
         if self._sponsors is None:
             return None

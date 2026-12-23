@@ -9,7 +9,13 @@ from .embeddings import (
     get_embedder,
 )
 from .scoring import MatchExplanation, score_job
-from .service import ScoringService
+from .service import (
+    ScoringService,
+    cv_fingerprint,
+    last_scored_cv,
+    rank_jobs,
+    stale_scores,
+)
 
 __all__ = [
     "DedupItem",
@@ -23,4 +29,8 @@ __all__ = [
     "MatchExplanation",
     "score_job",
     "ScoringService",
+    "cv_fingerprint",
+    "last_scored_cv",
+    "rank_jobs",
+    "stale_scores",
 ]

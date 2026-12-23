@@ -3,7 +3,7 @@ Aggregator adapters: Adzuna, The Muse, Remotive.
 
 Adzuna and The Muse take API keys (free tiers); Remotive is keyless but
 requires attribution and light rate limits. Quotas change — re-verify against
-the live docs at build time (see docs/RESEARCH.md).
+the live docs at build time (see docs/JOB_SOURCES.md).
 """
 
 from __future__ import annotations

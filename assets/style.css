@@ -32,7 +32,7 @@
     /* Text */
     --text: #E9E7E4;
     --muted: #878D97;
-    --faint: #5A616B;
+    --faint: #828994;
 
     /* Type roles. Mono carries data + structural labels, which is where
        the instrument-panel character lives. All OS-resident. */
@@ -48,7 +48,7 @@ html, body, [class*="css"] {
 }
 
 [data-testid="stMain"] [data-testid="stMainBlockContainer"] {
-    padding-top: 2rem;
+    padding-top: 4rem;
     padding-bottom: 4rem;
     max-width: 1180px;
 }
@@ -153,11 +153,18 @@ h1 + p {
     margin: 0;
 }
 
+/* Streamlit draws captions at 60% opacity: 2.8:1 in the sidebar. They carry
+   privacy notes and next steps, so they keep the full --muted (5.4:1). */
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] p {
+    color: var(--muted);
+    opacity: 1;
+}
+
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
     font-family: var(--font-body);
     font-size: 0.75rem;
     line-height: 1.45;
-    color: var(--muted);
 }
 
 /* Sidebar nav buttons read as a list, not a stack of pills */
@@ -236,6 +243,30 @@ h1 + p {
 .stButton > button:focus-visible {
     outline: 2px solid var(--signal);
     outline-offset: 2px;
+}
+
+/* Streamlit cuts a long label short: "Move to Scre..." in a board column. */
+.stButton > button p { white-space: normal; }
+
+/* Disabled must look disabled: solid amber that ignores clicks reads as
+   broken. After the primary rules, and matching their attribute selector, so
+   it wins. --muted keeps the label readable (5.4:1 on --panel). */
+.stButton > button:disabled,
+.stButton > button[kind="primary"]:disabled,
+.stButton > button[kind="primary"]:disabled:hover {
+    background: var(--panel);
+    border: 1px dashed var(--line-bright);
+    color: var(--muted);
+    cursor: not-allowed;
+}
+
+/* Buttons inside sidebar panels (AI settings > Connect AI) act on something;
+   they are not navigation rows, so they keep a button's outline. */
+[data-testid="stSidebar"] [data-testid="stExpander"] .stButton > button {
+    border: 1px solid var(--line-bright);
+    color: var(--text);
+    justify-content: center;
+    text-align: center;
 }
 
 /* ---------- Inputs ---------- */
@@ -429,7 +460,7 @@ a:hover { color: #FF8524; }
 
 @media (max-width: 768px) {
     [data-testid="stMain"] [data-testid="stMainBlockContainer"] {
-        padding: 1.25rem 1rem 3rem;
+        padding: 4rem 1rem 3rem;
     }
     [data-testid="stMain"] [data-testid="stHeading"] h1 { font-size: 1.6rem; }
     [data-testid="stMain"] [data-testid="stHeading"] h2 { font-size: 1.15rem; }

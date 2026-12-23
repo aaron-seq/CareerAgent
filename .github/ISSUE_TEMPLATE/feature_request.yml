@@ -1,0 +1,40 @@
+name: Feature request
+description: Suggest an improvement
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CareerAgent will not submit applications by itself, scrape logged-in sites, or invent experience.
+        The [roadmap](https://github.com/aaron-seq/CareerAgent/blob/main/ROADMAP.md) lists what is planned and what is out of scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do, and what gets in the way?
+      description: A recent real example helps more than a solution.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you handle it today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: Describe the result you want. An implementation idea is optional.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How would we know it works?
+      placeholder: "Given a saved CV, when I …, then …"
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this

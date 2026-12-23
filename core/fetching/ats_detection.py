@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional
 
 # Ordered signatures. Each captures the board slug/token in group 1
 # (Workday captures tenant, datacenter, and site across groups).
@@ -33,10 +32,10 @@ class ATSMatch:
     ats_type: str
     slug: str
     #: Extra captures (e.g. Workday datacenter/site) when relevant.
-    extra: Optional[dict] = None
+    extra: dict | None = None
 
 
-def detect_from_url(url: str) -> Optional[ATSMatch]:
+def detect_from_url(url: str) -> ATSMatch | None:
     """Detect an ATS directly from a URL string."""
     if not url:
         return None
@@ -54,7 +53,7 @@ def detect_from_url(url: str) -> Optional[ATSMatch]:
     return None
 
 
-def detect_from_html(html: str) -> Optional[ATSMatch]:
+def detect_from_html(html: str) -> ATSMatch | None:
     """Detect an ATS by scanning page HTML for an embedded board URL."""
     if not html:
         return None
@@ -72,6 +71,6 @@ def detect_from_html(html: str) -> Optional[ATSMatch]:
     return None
 
 
-def detect(url: str = "", html: str = "") -> Optional[ATSMatch]:
+def detect(url: str = "", html: str = "") -> ATSMatch | None:
     """Try the URL first, then the HTML."""
     return detect_from_url(url) or detect_from_html(html)

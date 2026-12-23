@@ -3,16 +3,12 @@
 target-version = "py311"
 line-length = 88
 # Markdown is prose: its fenced snippets are illustrative fragments, and
-# ruff >=0.16 reformats them (wrongly - it rewrote a kwarg as a tuple in
-# docs/SECURITY_AUDIT.md). Docs are not a formatting target.
+# ruff >=0.16 reformats them (wrongly - it rewrote a kwarg as a tuple).
+# Docs are not a formatting target.
 extend-exclude = ["careeragent_data", "*.md"]
 
 [tool.ruff.lint]
-# Phase 0 baseline gate: pyflakes (F), pycodestyle (E/W), isort (I).
-# Follow-up (tracked in PROGRESS.md): enable pyupgrade (UP) and
-# flake8-bugbear (B) once their fixes (typing.List -> list, raise ... from)
-# are applied module by module.
-select = ["E", "F", "W", "I"]
+select = ["E", "F", "W", "I", "UP", "B"]
 ignore = [
     "E501",  # line length is enforced by the formatter, not the linter
 ]

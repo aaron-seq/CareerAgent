@@ -6,7 +6,6 @@ Generates email permutations when exact email not found
 import logging
 import re
 import time
-from typing import List, Optional
 
 from duckduckgo_search import DDGS
 
@@ -105,6 +104,10 @@ def merge_contacts(
     return contacts
 
 
+class SearchUnavailable(RuntimeError):
+    """No search was answered. The message is worded for the person searching."""
+
+
 class ContactFinder:
     """Find hiring managers and generate email permutations"""
 
@@ -114,8 +117,12 @@ class ContactFinder:
 
     def find_contacts(
         self, company_name: str, job_title: str, max_results: int = 5
-    ) -> List[ContactCandidate]:
-        """Search for potential contacts at company"""
+    ) -> list[ContactCandidate]:
+        """Search for potential contacts at company.
+
+        An empty list means the search answered and named nobody; if no query
+        was answered at all, SearchUnavailable is raised instead.
+        """
 
         # Generate search queries using LLM
         role_keyword = self._extract_role_keyword(job_title)
@@ -139,6 +146,8 @@ class ContactFinder:
 
         contacts = []
         seen_names = set()
+        answered = False
+        failure: Exception | None = None
 
         for index, query in enumerate(queries[:3]):  # Limit to 3 queries
             try:
@@ -154,17 +163,28 @@ class ContactFinder:
                     if len(contacts) >= max_results:
                         break
 
+                answered = True
                 time.sleep(0.5)  # Rate limiting
 
             except Exception as e:
+                # No exc_info: search errors embed the request URL, query included.
                 logger.warning(
-                    "Contact search query %d failed; skipping", index + 1, exc_info=e
+                    "Contact search query %d failed (%s); skipping",
+                    index + 1,
+                    type(e).__name__,
                 )
+                failure = e
                 continue
 
             if len(contacts) >= max_results:
                 break
 
+        if not contacts and not answered:
+            raise SearchUnavailable(
+                "The web search did not answer, so nothing was checked. It may be "
+                "limiting requests: try again in a few minutes, or add a contact "
+                "manually."
+            ) from failure
         return contacts
 
     @staticmethod
@@ -183,12 +203,6 @@ class ContactFinder:
             for query in values
             if isinstance(query, str) and query.strip()
         ]
-
-    def generate_email_permutations(
-        self, first_name: str, last_name: str, domain: str
-    ) -> List[ContactCandidate]:
-        """Compatibility entry point for locally validated, unverified patterns."""
-        return generate_contact_patterns(first_name, last_name, domain)
 
     def _extract_role_keyword(self, job_title: str) -> str:
         """Extract key role keyword from job title"""
@@ -213,7 +227,7 @@ class ContactFinder:
 
     def _extract_contact_from_result(
         self, result: dict, company_name: str
-    ) -> Optional[ContactCandidate]:
+    ) -> ContactCandidate | None:
         """Extract contact info from search result"""
 
         title = result.get("title", "")
@@ -312,7 +326,7 @@ class ContactFinder:
             return False
         return True
 
-    def _extract_name_from_title(self, title: str) -> Optional[str]:
+    def _extract_name_from_title(self, title: str) -> str | None:
         """Extract person name from title"""
         # LinkedIn pattern: "Name - Position | LinkedIn"
         if "|" in title and "LinkedIn" in title:
@@ -332,13 +346,13 @@ class ContactFinder:
 
         return None
 
-    def _extract_email(self, text: str) -> Optional[str]:
+    def _extract_email(self, text: str) -> str | None:
         """Extract email address from text"""
         email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"
         matches = re.findall(email_pattern, text)
         return matches[0] if matches else None
 
-    def _extract_role(self, title: str, snippet: str) -> Optional[str]:
+    def _extract_role(self, title: str, snippet: str) -> str | None:
         """Extract job role/title"""
         role_keywords = [
             "Manager",
@@ -365,7 +379,7 @@ class ContactFinder:
         return "Unknown Role"
 
     def _calculate_confidence(
-        self, email: Optional[str], linkedin: Optional[str], company: str, snippet: str
+        self, email: str | None, linkedin: str | None, company: str, snippet: str
     ) -> float:
         """Calculate confidence score for contact"""
         score = 0.3  # Base score

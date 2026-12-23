@@ -17,7 +17,8 @@ already hold UTC; an aware one is converted, never merely relabelled.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+import unicodedata
+from datetime import UTC, datetime
 
 _WS = re.compile(r"\s+")
 _NON_ALNUM = re.compile(r"[^a-z0-9 ]+")
@@ -38,6 +39,31 @@ _COMPANY_SUFFIXES = {
     "bv",
     "the",
 }
+# A letter outside the Latin blocks (and outside symbols such as "Ⅱ" or "™").
+# Only text that has one is folded; Latin text keeps the keys already stored.
+_OTHER_SCRIPT = re.compile(
+    r"[^\W\d_\u0000-\u036f\u1d00-\u1eff\u2000-\u2bff\u2c60-\u2c7f\ufb00-\ufb06]"
+)
+
+# Phrases meaning "from anywhere"; what is left of the text is the region, if any.
+_REMOTE = re.compile(
+    r"\b(?:work(?:ing)? from (?:home|anywhere)|remote\w*|anywhere|worldwide|wfh)\b"
+)
+# "Remote in the US": only a plain "in" after the phrase is dropped, because
+# "Remote, IN" names a state.
+_REMOTE_IN = re.compile(
+    r"\b(remote\w*|anywhere|home|wfh)\s+(?:in|within|from)\s+(?=\w)"
+)
+# Words around "remote" that name no place.
+_NOT_A_REGION = frozenset(
+    "the and fully 100 only first friendly based position role job work global "
+    "globally world".split()
+)
+_REGION_ALIASES = (
+    (re.compile(r"\b(?:united states(?: of america)?|u ?s(?: ?a)?)\b"), "us"),
+    (re.compile(r"\b(?:united kingdom|great britain|u ?k|gb)\b"), "uk"),
+    (re.compile(r"\b(?:european union|e ?u)\b"), "eu"),
+)
 
 
 def utc_now() -> datetime:
@@ -48,7 +74,7 @@ def utc_now() -> datetime:
     and returns aware UTC, so values from here compare cleanly with rows read
     back from the database.
     """
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def ensure_utc(value: datetime) -> datetime:
@@ -61,8 +87,8 @@ def ensure_utc(value: datetime) -> datetime:
     subtraction -- mixing naive and aware values raises ``TypeError``.
     """
     if value.tzinfo is None or value.utcoffset() is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _clean(text: str) -> str:
@@ -70,29 +96,75 @@ def _clean(text: str) -> str:
     return _WS.sub(" ", text).strip()
 
 
+def _fold(text: str) -> str:
+    """Lowercase words of any script, without accents or punctuation.
+
+    :func:`_clean` keeps ASCII only, which turns "東京" and "大阪" into the same
+    empty text and "Zürich" into "z rich".
+    """
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    # Accents only: the marks of other scripts are part of the word.
+    plain = unicodedata.normalize("NFC", re.sub("[\u0300-\u036f]", "", decomposed))
+    return " ".join(
+        "".join(
+            char if char.isalnum() or unicodedata.category(char)[0] == "M" else " "
+            for char in plain
+        ).split()
+    )
+
+
 def normalize_company_name(name: str) -> str:
-    """Lowercase, strip punctuation and common corporate suffixes."""
-    cleaned = _clean(name or "")
-    tokens = [t for t in cleaned.split(" ") if t and t not in _COMPANY_SUFFIXES]
-    return " ".join(tokens)
+    """Lowercase, strip punctuation and common corporate suffixes.
+
+    A name in another script, of which nothing would be left, is kept.
+    """
+    name = name or ""
+    for text in (_clean(name), _fold(name) if _OTHER_SCRIPT.search(name) else ""):
+        if words := [w for w in text.split() if w not in _COMPANY_SUFFIXES]:
+            return " ".join(words)
+    return ""
 
 
 def normalize_title(title: str) -> str:
-    """Lowercase job title with punctuation collapsed."""
-    return _clean(title or "")
+    """Lowercase job title with punctuation collapsed.
+
+    "C++" and "C#" are written out, since the signs would be lost and leave "C".
+    """
+    title = title or ""
+    text = re.sub(r"(?<=[a-zａ-ｚ])[+＋]{2}", "plusplus", title.lower())
+    text = re.sub(r"(?<![a-zａ-ｚ])([a-zａ-ｚ])[#＃♯]", r"\1sharp", text)
+    return _fold(text) if _OTHER_SCRIPT.search(title) else _clean(text)
 
 
 def normalize_location(location: str | None) -> str:
-    """Normalize a location, treating remote variants as ``remote``."""
-    if not location:
-        return ""
-    cleaned = _clean(location)
-    if "remote" in cleaned or "anywhere" in cleaned:
-        return "remote"
-    # Keep only the first locality token group (city) to be forgiving of
-    # "San Francisco, CA, USA" vs "San Francisco".
-    first = cleaned.split(" ")
-    return " ".join(first[:2]) if first else cleaned
+    """The location part of the dedup key.
+
+    Every word counts, as does the region of a remote role: one title in two
+    places is two vacancies. Keys are stored, so changing any result
+    needs a migration that recomputes them (see revision 8e41b7c03f9a).
+    """
+    remote, words = location_scope(location)
+    if remote:
+        return " ".join(["remote", *words])
+    location = location or ""
+    return _fold(location) if _OTHER_SCRIPT.search(location) else _clean(location)
+
+
+def location_scope(location: str | None) -> tuple[bool, tuple[str, ...]]:
+    """``(is_remote, place words)``.
+
+    ``(False, ())`` means unknown and ``(True, ())`` means remote without a
+    stated region. Remote regions are sorted, since their order varies by
+    source ("US Remote", "Remote - US").
+    """
+    text = _fold(_REMOTE_IN.sub(r"\1 ", (location or "").casefold()))
+    for pattern, name in _REGION_ALIASES:
+        text = pattern.sub(name, text)
+    text, remote = _REMOTE.subn(" ", text)
+    words = text.split()
+    if not remote:
+        return False, tuple(words)
+    return True, tuple(sorted({w for w in words if w not in _NOT_A_REGION}))
 
 
 def compute_dedup_key(title: str, company: str, location: str | None = None) -> str:

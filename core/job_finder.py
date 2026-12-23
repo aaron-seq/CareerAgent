@@ -5,13 +5,13 @@ Finds job postings from web search results
 
 import logging
 import time
-from typing import List, Optional
 
-import requests
 from bs4 import BeautifulSoup
 from duckduckgo_search import DDGS
 
-from .llm import LocalLLMClient
+from .fetching import PoliteFetcher, RobotsDisallowed
+from .llm import LLMError, LocalLLMClient
+from .logging_config import safe_url
 from .models import JobPosting, SearchQuery
 from .prompts import JOB_PARSE_PROMPT
 
@@ -24,8 +24,9 @@ class JobFinder:
     def __init__(self, llm_client: LocalLLMClient):
         self.llm = llm_client
         self.ddgs = DDGS()
+        self.fetcher = PoliteFetcher()
 
-    def search_jobs(self, query: SearchQuery) -> List[JobPosting]:
+    def search_jobs(self, query: SearchQuery) -> list[JobPosting]:
         """Search for jobs using DuckDuckGo"""
         # Build search query
         search_query = self._build_search_query(query)
@@ -56,7 +57,7 @@ class JobFinder:
             return job_postings
 
         except Exception as e:
-            raise Exception(f"Job search failed: {str(e)}")
+            raise Exception(f"Job search failed: {str(e)}") from e
 
     def _build_search_query(self, query: SearchQuery) -> str:
         """Build optimized search query for jobs"""
@@ -96,7 +97,7 @@ class JobFinder:
 
         return any(keyword in text for keyword in job_keywords)
 
-    def _parse_search_result(self, result: dict) -> Optional[JobPosting]:
+    def _parse_search_result(self, result: dict) -> JobPosting | None:
         """Parse search result into JobPosting"""
         title = result.get("title", "")
         snippet = result.get("body", "")
@@ -138,15 +139,15 @@ class JobFinder:
 
         return "Unknown Company"
 
-    def fetch_job_details(self, job_url: str) -> Optional[JobPosting]:
-        """Fetch and parse full job posting from URL"""
+    def fetch_job_details(self, job_url: str) -> JobPosting | None:
+        """Fetch and parse full job posting from URL.
+
+        Returns None when the page cannot be fetched or yields no posting.
+        Raises RobotsDisallowed when the site asks automated tools to stay out,
+        and LLMError when the model or its provider failed.
+        """
         try:
-            # Fetch page content
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
-            response = requests.get(job_url, headers=headers, timeout=10)
-            response.raise_for_status()
+            response = self.fetcher.get(job_url)
 
             # Parse HTML
             soup = BeautifulSoup(response.text, "html.parser")
@@ -169,6 +170,13 @@ class JobFinder:
 
             return JobPosting(**job_data)
 
+        except (LLMError, RobotsDisallowed):
+            raise  # both have their own next step for the person
         except Exception as e:
-            logger.warning("Failed to fetch job details from %s", job_url, exc_info=e)
+            # No exc_info: HTTP library errors embed the full URL, query included.
+            logger.warning(
+                "Failed to fetch job details from %s (%s)",
+                safe_url(job_url),
+                type(e).__name__,
+            )
             return None

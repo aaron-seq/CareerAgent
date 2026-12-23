@@ -260,7 +260,8 @@ def test_new_browser_restores_manual_job_contact_cv_preferences_without_model(
     monkeypatch.setattr(facade, "refresh_matches", no_refresh)
     restored = _app(storage)
     assert restored.session_state["cv_id"] == cv_id
-    assert any("Re-score matches" in warning.value for warning in restored.warning)
+    # Saved scores carry their own CV, so restoring one needs no blanket warning.
+    assert not any("Re-score matches" in item.value for item in restored.warning)
     assert restored.session_state["cv_profile"] == cv
     assert (
         restored.session_state["selected_jobs"][0].description
@@ -375,6 +376,11 @@ def test_new_browser_with_wrong_key_shows_recovery_error_and_retains_file(
         app = _app(storage)
         assert any("recovery failed" in warning.value for warning in app.warning)
         assert app.session_state["workspace_recovery_blocked"] is True
+        # Above the page: below it nobody sees why their work seems to be gone.
+        shown = [str(getattr(item, "value", "")) for item in app.main]
+        assert shown.index("Onboarding") > next(
+            place for place, text in enumerate(shown) if "recovery failed" in text
+        )
         assert app.session_state["found_contacts"] == {}
         assert (tmp_path / "workspace.json").read_bytes() == original
     finally:
@@ -439,6 +445,27 @@ def test_failed_private_file_flush_preserves_previous_snapshot(tmp_path, monkeyp
         save_workspace(storage, WorkspaceSnapshot(page="draft"))
     assert (tmp_path / "workspace.json").read_bytes() == old
     assert list(tmp_path.glob(".workspace-*.part")) == []
+
+
+@pytest.mark.parametrize("failing", ["fsync", "replace"])
+def test_failed_write_closes_handle_before_removing_temporary_file(
+    tmp_path, monkeypatch, windows_file_locks, failing
+):
+    """#89: Windows cannot delete an open file, so the order matters there."""
+    storage = LocalStorage(str(tmp_path))
+    save_workspace(storage, WorkspaceSnapshot(page="contacts"))
+    old = (tmp_path / "workspace.json").read_bytes()
+    unrelated = tmp_path / ".workspace-other-process.part"
+    unrelated.write_text("another writer's file")
+    monkeypatch.setattr(os, failing, Mock(side_effect=OSError("disk full")))
+    windows_file_locks.clear()
+
+    with pytest.raises(OSError, match="disk full"):  # not the clean-up error
+        save_workspace(storage, WorkspaceSnapshot(page="draft"))
+
+    assert len(windows_file_locks) == 1
+    assert (tmp_path / "workspace.json").read_bytes() == old
+    assert list(tmp_path.glob(".workspace-*.part")) == [unrelated]
 
 
 def test_encrypted_output_size_limit_preserves_previous_snapshot(tmp_path, monkeypatch):

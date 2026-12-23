@@ -7,3 +7,17 @@ backgroundColor="#0B0C0E"
 secondaryBackgroundColor="#14161A"
 textColor="#E9E7E4"
 font="sans serif"
+
+[server]
+# There is no login, so only this computer may connect. Docker overrides this.
+address="localhost"
+# Streamlit would otherwise wait in the terminal for an email address.
+showEmailPrompt=false
+
+[browser]
+# Streamlit would otherwise report usage to its own servers.
+gatherUsageStats=false
+
+[client]
+# This app runs on the person's own computer: hide "Deploy" and developer options.
+toolbarMode="viewer"

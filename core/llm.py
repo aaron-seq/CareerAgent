@@ -1,25 +1,34 @@
 """
 LLM clients: Ollama for local inference, plus an OpenAI-compatible cloud
 client for hosted free tiers.
-Handles JSON parsing, retries, and streaming
+Handles JSON parsing and retries
 """
 
 import json
 import logging
 import os
+import re
 import time
-from typing import Any, Dict, Optional, Type
+from collections.abc import Mapping
+from typing import Any
 
 import requests
-from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
+
+
+class LLMError(Exception):
+    """The model or its provider failed. The message can hold technical detail."""
+
+
+class LLMAdvice(LLMError):
+    """A failure worded for the person using the app: show the message as it is."""
 
 
 class LocalLLMClient:
     """Client for interacting with Ollama local LLM"""
 
-    def __init__(self, base_url: Optional[str] = None, model: Optional[str] = None):
+    def __init__(self, base_url: str | None = None, model: str | None = None):
         self.base_url = (
             base_url or os.getenv("OLLAMA_BASE_URL") or "http://localhost:11434"
         ).rstrip("/")
@@ -80,21 +89,23 @@ class LocalLLMClient:
                 return result.get("response", "").strip()
             else:
                 if response.status_code == 404:
-                    raise Exception(
+                    raise LLMAdvice(
                         f"Model '{self.model}' not found. Please run `ollama pull {self.model}` in terminal."
                     )
                 raise Exception(f"Ollama API error: {response.status_code}")
 
-        except requests.exceptions.Timeout:
-            raise Exception(
-                "LLM request timed out. Try a smaller model or reduce prompt size."
-            )
+        except requests.exceptions.Timeout as e:
+            raise LLMAdvice(
+                "The model timed out. Try a smaller model or a shorter text."
+            ) from e
+        except LLMError:
+            raise
         except Exception as e:
-            raise Exception(f"LLM generation failed: {str(e)}")
+            raise LLMError(f"LLM generation failed: {str(e)}") from e
 
     def generate_json(
         self, prompt: str, temperature: float = 0.3, max_retries: int = 2
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Generate JSON response with automatic parsing and retry logic"""
 
         if (
@@ -137,8 +148,10 @@ class LocalLLMClient:
                         0.5  # Lower temperature for more deterministic output
                     )
                     continue
+            except LLMError:
+                raise
             except Exception as e:
-                raise Exception(f"LLM JSON generation failed: {str(e)}")
+                raise LLMError(f"LLM JSON generation failed: {str(e)}") from e
 
         raise Exception(f"Failed to parse JSON after {max_retries} attempts.")
 
@@ -160,7 +173,7 @@ class LocalLLMClient:
                 # Take the middle part (between first and last ```)
                 response = parts[1]
                 # Remove language identifier (json, JSON, etc.)
-                if response.strip().lower().startswith(("json")):
+                if response.strip().lower().startswith("json"):
                     response = response.strip()[4:].strip()
 
         # Locate the response envelope, then let the JSON decoder handle quoted
@@ -177,29 +190,46 @@ class LocalLLMClient:
             raise ValueError("Expected a JSON object from the model.")
         return response[start : start + end]
 
-    def generate_with_schema(
-        self, prompt: str, schema_model: Type[BaseModel], temperature: float = 0.3
-    ) -> BaseModel:
-        """Generate response and validate against Pydantic schema"""
-        json_response = self.generate_json(prompt, temperature)
 
-        try:
-            validated = schema_model(**json_response)
-            return validated
-        except Exception as e:
-            raise Exception(
-                f"Response validation failed: {str(e)}\nResponse: {json_response}"
-            )
-
-
-# Default free-tier cloud endpoint. Groq is OpenAI-compatible and serves the
-# same Llama family the local prompts are tuned for, so behaviour carries over.
+# Default free-tier cloud endpoint, OpenAI-compatible.
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 # Verified live against GET /openai/v1/models on 2026-08-27. Groq retires
 # models without notice -- llama-3.3-70b-versatile was the previous default
 # and every Llama chat model has since been withdrawn, which broke the whole
 # cloud path. Re-check this list before assuming a failure is a bug.
 GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
+
+# The free tier's token window is one minute, so a longer wait means another
+# quota (per day) ran out, and nobody should watch a spinner for that.
+MAX_RATE_LIMIT_WAIT = 60.0
+_DURATION = re.compile(r"(?:([0-9.]+)h)?(?:([0-9.]+)m)?(?:([0-9.]+)s)?(?:([0-9.]+)ms)?")
+# /models also lists speech and classifier models that cannot chat.
+_NON_CHAT_MODELS = ("whisper", "prompt-guard", "tts", "embed")
+_MAX_LISTED_MODELS = 15
+
+
+def _parse_duration(value: str) -> float | None:
+    """Seconds in ``20.865s``, ``1m2.5s``, ``450ms`` or plain ``12``, else None."""
+    value = value.strip()
+    match = _DURATION.fullmatch(
+        value if value.endswith(("h", "m", "s")) else f"{value}s"
+    )
+    if match is None or not any(match.groups()):
+        return None
+    try:
+        hours, minutes, seconds, millis = (float(part or 0) for part in match.groups())
+    except ValueError:  # "1.2.3s"
+        return None
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000
+
+
+def _rate_limit_wait(headers: Mapping[str, str]) -> float | None:
+    """Seconds until a 429 clears, or None when unknown or too long to wait."""
+    for name in ("retry-after", "x-ratelimit-reset-tokens"):
+        delay = _parse_duration(headers.get(name) or "")
+        if delay is not None:
+            return delay if delay <= MAX_RATE_LIMIT_WAIT else None
+    return None
 
 
 class CloudLLMClient(LocalLLMClient):
@@ -209,8 +239,8 @@ class CloudLLMClient(LocalLLMClient):
     CLAUDE.md reserves cloud inference for non-PII work; using it for CV
     parsing or draft generation means resume data leaves the device.
 
-    Only the three HTTP-touching methods differ from the Ollama client; the
-    JSON cleaning, retry, and schema-validation logic is inherited unchanged.
+    Only the methods that touch HTTP differ from the Ollama client; JSON
+    cleaning and the retry on invalid JSON are inherited unchanged.
     """
 
     def __init__(
@@ -228,10 +258,10 @@ class CloudLLMClient(LocalLLMClient):
         self.api_key = api_key.strip()
 
     @property
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}"}
 
-    def _fetch_models(self) -> Optional[list]:
+    def _fetch_models(self) -> list | None:
         """GET /models -> model ids, or None if unreachable/key rejected.
 
         None and [] mean different things here: None is "couldn't ask",
@@ -255,6 +285,37 @@ class CloudLLMClient(LocalLLMClient):
         """List models the key has access to"""
         return self._fetch_models() or []
 
+    def _available_models_hint(self) -> str:
+        """Name the models to pick from, or "" when they cannot be fetched."""
+        models = sorted(
+            model
+            for model in self.list_models()
+            if isinstance(model, str)
+            and not any(kind in model.lower() for kind in _NON_CHAT_MODELS)
+        )
+        if not models:
+            return ""
+        hint = ", ".join(models[:_MAX_LISTED_MODELS])
+        if len(models) > _MAX_LISTED_MODELS:
+            hint += f" and {len(models) - _MAX_LISTED_MODELS} more"
+        return f" Currently available: {hint}."
+
+    def _post_chat(
+        self, prompt: str, temperature: float, max_tokens: int
+    ) -> requests.Response:
+        return requests.post(
+            f"{self.base_url}/chat/completions",
+            json={
+                "model": self.model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "response_format": {"type": "json_object"},
+            },
+            headers=self._headers,
+            timeout=self.timeout,
+        )
+
     def generate_text(
         self, prompt: str, temperature: float = 0.7, max_tokens: int = 2000
     ) -> str:
@@ -263,33 +324,34 @@ class CloudLLMClient(LocalLLMClient):
         JSON mode mirrors the Ollama client's hardcoded `format: json`. Every
         caller reaches this through generate_json(), whose prompt already
         contains the word "json" that OpenAI-compatible JSON mode requires.
+
+        A 429 that announces a reset within MAX_RATE_LIMIT_WAIT is waited out
+        once; any other rate limit is reported immediately.
         """
         try:
-            response = requests.post(
-                f"{self.base_url}/chat/completions",
-                json={
-                    "model": self.model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "response_format": {"type": "json_object"},
-                },
-                headers=self._headers,
-                timeout=self.timeout,
-            )
+            response = self._post_chat(prompt, temperature, max_tokens)
+            if response.status_code == 429:
+                delay = _rate_limit_wait(response.headers)
+                if delay is not None:
+                    logger.info("Rate limited; retrying once in %.1f s", delay)
+                    time.sleep(delay)
+                    response = self._post_chat(prompt, temperature, max_tokens)
 
             if response.status_code == 200:
                 result = response.json()
                 return result["choices"][0]["message"]["content"].strip()
             if response.status_code == 401:
-                raise Exception("API key rejected. Check GROQ_API_KEY in .env.")
-            if response.status_code == 404:
-                raise Exception(
+                raise LLMAdvice("API key rejected. Check GROQ_API_KEY in .env.")
+            if response.status_code == 404 or (
+                response.status_code == 400 and "model_decommissioned" in response.text
+            ):
+                raise LLMAdvice(
                     f"Model '{self.model}' not available on this endpoint. "
                     "Cloud providers retire models; pick a current one."
+                    + self._available_models_hint()
                 )
             if response.status_code == 429:
-                raise Exception(
+                raise LLMAdvice(
                     "Free-tier rate limit hit. Wait for the quota window to "
                     "reset, or switch to a local Ollama model."
                 )
@@ -297,9 +359,11 @@ class CloudLLMClient(LocalLLMClient):
                 f"Cloud API error {response.status_code}: {response.text[:200]}"
             )
 
-        except requests.exceptions.Timeout:
-            raise Exception(
-                "LLM request timed out. Try a smaller model or reduce prompt size."
-            )
+        except requests.exceptions.Timeout as e:
+            raise LLMAdvice(
+                "The model timed out. Try a smaller model or a shorter text."
+            ) from e
+        except LLMError:
+            raise
         except Exception as e:
-            raise Exception(f"LLM generation failed: {str(e)}")
+            raise LLMError(f"LLM generation failed: {str(e)}") from e

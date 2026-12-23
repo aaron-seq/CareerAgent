@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -74,15 +74,17 @@ def test_duplicate_application_blocked(session):
         svc.create_application(dup_job)
 
 
-def test_duplicate_allowed_after_withdrawn(session):
+def test_duplicate_reports_withdrawn_application(session):
     job = _job(session)
     svc = TrackingService(session)
     app = svc.create_application(job)
     svc.transition(app, ApplicationStatus.WITHDRAWN)
     session.commit()
     dup_job = _job(session, sid="2")
-    again = svc.create_application(dup_job)  # no longer active -> allowed
-    assert again.status == ApplicationStatus.SAVED
+    with pytest.raises(DuplicateApplicationError) as caught:
+        svc.create_application(dup_job)
+    assert caught.value.application_id == app.id
+    assert caught.value.status == ApplicationStatus.WITHDRAWN
 
 
 def test_blacklist_blocks_application(session):
@@ -185,6 +187,58 @@ def test_snooze_followup(session):
     assert app.next_follow_up_at - before == timedelta(days=3)
 
 
+@pytest.mark.parametrize("aware", [True, False])
+def test_snoozing_an_overdue_reminder_counts_from_now(session, monkeypatch, aware):
+    """Issue #69: ten days late plus "Snooze 3d" used to stay seven days late."""
+    now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("core.tracking.utc_now", lambda: now)
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    svc.transition(app, ApplicationStatus.APPLIED)
+    overdue = now - timedelta(days=10)
+    # Rows written before ADR 0008 and in-memory callers may still be naive UTC.
+    app.next_follow_up_at = overdue if aware else overdue.replace(tzinfo=None)
+    svc.snooze_followup(app, days=3)
+    session.commit()
+    session.refresh(app)
+    assert app.next_follow_up_at == now + timedelta(days=3)
+    assert svc.due_followups() == []
+
+
+def test_snooze_compares_instants_not_wall_clocks(session, monkeypatch):
+    """14:00+05:30 is 08:30 UTC: past, although its clock reads later than now."""
+    now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("core.tracking.utc_now", lambda: now)
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    app.next_follow_up_at = datetime(
+        2026, 10, 19, 14, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))
+    )
+    svc.snooze_followup(app, days=1)
+    assert app.next_follow_up_at == now + timedelta(days=1)
+
+
+def test_snooze_without_a_reminder_starts_from_now(session, monkeypatch):
+    now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr("core.tracking.utc_now", lambda: now)
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    assert app.next_follow_up_at is None
+    svc.snooze_followup(app, days=7)
+    assert app.next_follow_up_at == now + timedelta(days=7)
+
+
+@pytest.mark.parametrize("days", [0, -3, 366, 10**12, True, 1.5, "3", None])
+def test_snooze_rejects_invalid_day_counts_without_changing_the_reminder(session, days):
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    svc.transition(app, ApplicationStatus.APPLIED)
+    before = app.next_follow_up_at
+    with pytest.raises(ValueError, match="1 to 365"):
+        svc.snooze_followup(app, days=days)
+    assert app.next_follow_up_at == before
+
+
 def test_board_groups_by_status(session):
     svc = TrackingService(session)
     a = svc.create_application(_job(session, title="A", sid="1", loc="NYC"))
@@ -214,7 +268,7 @@ def test_utc_now_is_aware_utc_and_emits_no_deprecation():
 
     assert now.tzinfo is not None
     assert now.utcoffset() == timedelta(0)
-    drift = abs((now - datetime.now(timezone.utc)).total_seconds())
+    drift = abs((now - datetime.now(UTC)).total_seconds())
     assert drift < 60, "utc_now() returned local time, not UTC"
 
 
@@ -222,18 +276,18 @@ def test_ensure_utc_converts_offsets_and_labels_naive_as_utc():
     ist = timezone(timedelta(hours=5, minutes=30))
     aware = datetime(2026, 1, 1, 0, 0, tzinfo=ist)
     converted = ensure_utc(aware)
-    assert converted == datetime(2025, 12, 31, 18, 30, tzinfo=timezone.utc)
+    assert converted == datetime(2025, 12, 31, 18, 30, tzinfo=UTC)
     assert converted.utcoffset() == timedelta(0)
     # Converted, not relabelled: the wall-clock moved.
     assert converted.hour == 18
 
     naive = datetime(2026, 1, 1, 0, 0)
     labelled = ensure_utc(naive)
-    assert labelled == datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    assert labelled == datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
 
     # Idempotent.
     assert ensure_utc(labelled) == labelled
-    assert ensure_utc(labelled).tzinfo is timezone.utc
+    assert ensure_utc(labelled).tzinfo is UTC
 
 
 def test_due_followups_compares_against_rows_reloaded_from_sqlite(session):
@@ -292,7 +346,7 @@ def test_naive_value_assigned_in_memory_is_stored_and_read_as_utc(session):
     session.expire_all()
 
     reloaded = svc.apps.list()[0]
-    assert reloaded.next_follow_up_at == datetime(2026, 3, 1, 9, 0, tzinfo=timezone.utc)
+    assert reloaded.next_follow_up_at == datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 
     # In-memory naive values on unflushed rows are also tolerated.
     reloaded.next_follow_up_at = datetime(2020, 1, 1)
@@ -311,5 +365,5 @@ def test_offset_datetime_is_converted_to_utc_on_write(session):
     session.expire_all()
 
     stored = svc.apps.list()[0].next_follow_up_at
-    assert stored == datetime(2026, 2, 28, 18, 30, tzinfo=timezone.utc)
+    assert stored == datetime(2026, 2, 28, 18, 30, tzinfo=UTC)
     assert stored.utcoffset() == timedelta(0)

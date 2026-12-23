@@ -16,9 +16,8 @@ python -m scripts.fetch_datasets --us --url "<direct-csv-url>"
 For US data, choose a direct CSV download from the
 [USCIS H-1B Employer Data Hub](https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub).
 `--us` requires an explicit download URL; it does not discover one.
-For updates, use `--out` with a new filename until
-[#99](https://github.com/aaron-seq/CareerAgent/issues/99) is fixed: invalid
-downloads can replace an existing dataset before validation.
+Run the same command to update. The download is checked first, so an invalid
+file never replaces a dataset you already have.
 
 Expected filenames (override with env vars):
 
@@ -37,7 +36,7 @@ Expected filenames (override with env vars):
 
 `company_signals.csv` has no official bulk source — supply it only from data you
 are licensed to use. Glassdoor's terms prohibit scraping (see
-`docs/RESEARCH.md`).
+[job sources](../../../docs/JOB_SOURCES.md)).
 
 Downloaded datasets are gitignored: they are large and their licences generally
 do not permit redistribution.

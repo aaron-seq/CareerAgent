@@ -87,7 +87,7 @@ function load(elements) {
     document: {
       querySelectorAll: (sel) =>
         elements.filter((el) => sel.split(',').some((s) => matches(el, s.trim()))),
-      getElementById: () => null,
+      getElementById: (id) => elements.find((el) => el.id === id) || null,
     },
     chrome: { runtime: { onMessage: { addListener: (fn) => (listener = fn) } } },
   };
@@ -297,4 +297,226 @@ test('unsafe eligibility questions are flagged without selecting an answer', () 
     assert.ok(result.needsYou.includes(label));
     assert.match(select.style.outline, /#f59e0b/);
   }
+});
+
+test('a selected real option with an empty value is never overwritten (#66)', () => {
+  const pick = (options, selectedIndex = 0, extra = {}) =>
+    new FakeEl('select', {}, {
+      label: 'Are you authorized to work in the UK?',
+      props: { options, selectedIndex, ...extra },
+    });
+  const yes = { textContent: 'Yes', value: 'yes' };
+  const no = { textContent: 'No', value: 'no' };
+  for (const text of ['No', 'Prefer not to say', 'Not sure']) {
+    const first = pick([{ textContent: text, value: '' }, yes]);
+    const later = pick([{ textContent: 'Select...', value: '' }, yes, { textContent: text, value: '' }], 2);
+    const result = load([first, later])(PROFILE);
+    assert.equal(first.selectedIndex, 0, text);
+    assert.equal(later.selectedIndex, 2, text);
+    assert.deepEqual([...first.events, ...later.events], [], text);
+    assert.equal(result.answered, 0);
+    assert.deepEqual([...result.needsYou], []);
+  }
+  for (const text of ['Select...', 'Please choose', '--', 'Choose an option', '']) {
+    const empty = pick([{ textContent: text, value: '' }, no, yes]);
+    assert.equal(load([empty])(PROFILE).answered, 1, text);
+    assert.equal(empty.selectedIndex, 2, text);
+  }
+  // A visible `label` attribute is what the person reads.
+  const labelled = pick([{ textContent: '', label: 'No', value: '' }, yes]);
+  load([labelled])(PROFILE);
+  assert.equal(labelled.selectedIndex, 0);
+});
+
+test('an empty first option in an unknown language is flagged, not overwritten', () => {
+  const select = new FakeEl('select', {}, {
+    label: 'Are you authorized to work in the UK?',
+    props: {
+      selectedIndex: 0,
+      options: [{ textContent: 'Bitte wählen', value: '' }, { textContent: 'Yes', value: 'yes' }],
+    },
+  });
+  const result = load([select])(PROFILE);
+  assert.equal(select.selectedIndex, 0);
+  assert.equal(result.needsYou.length, 1);
+});
+
+test('an option the person cannot pick is never picked for them', () => {
+  const select = new FakeEl('select', {}, {
+    label: 'Are you authorized to work in the UK?',
+    props: {
+      selectedIndex: 0,
+      options: [{ textContent: 'Select...', value: '' }, { textContent: 'Yes', value: 'yes', disabled: true }],
+    },
+  });
+  const result = load([select])(PROFILE);
+  assert.equal(select.selectedIndex, 0);
+  assert.equal(result.needsYou.length, 1);
+  const locked = ['Yes', 'No'].map(
+    (value) =>
+      new FakeEl('input', { type: 'radio', name: 'auth', value }, {
+        label: value,
+        fieldset: fieldset('Are you authorized to work in the UK?'),
+        props: { checked: value === 'No', disabled: value === 'No' },
+      })
+  );
+  load(locked)(PROFILE);
+  assert.equal(locked[0].checked, false);
+});
+
+test('fields about someone else are flagged with the surrounding DOM taken into account (#65)', () => {
+  const reference = new FakeEl('fieldset', {}, { props: { querySelector: () => ({ textContent: 'Reference 1' }) } });
+  const ariaGroup = new FakeEl('div', { role: 'group', 'aria-label': 'Emergency contact' });
+  const hint = new FakeEl('p', { id: 'hint' }, { props: { textContent: "Your referee's email" } });
+  const part = new FakeEl('span', { id: 'part' }, { props: { textContent: 'Employer' } });
+  const manual = [
+    new FakeEl('input', { type: 'text' }, { label: 'Name', parent: reference }),
+    new FakeEl('input', { type: 'tel' }, { label: 'Phone', parent: ariaGroup }),
+    new FakeEl('input', { type: 'email', 'aria-describedby': 'hint' }, { label: 'Email' }),
+    new FakeEl('input', { type: 'text', 'aria-labelledby': 'missing part' }, { label: 'Name' }),
+    new FakeEl('input', { type: 'text', autocomplete: 'section-a shipping country-name' }, { label: 'Location' }),
+  ];
+  const own = new FakeEl('input', { type: 'text', autocomplete: 'section-me name' }, { label: 'Name' });
+  const essay = new FakeEl('textarea', {}, { label: 'Name a project you are proud of' });
+  const result = load([...manual, own, essay, hint, part])(PROFILE);
+  for (const el of manual) {
+    assert.equal(el.value, '');
+    assert.match(el.style.outline, /#f59e0b/);
+  }
+  assert.equal(own.value, 'Ada Lovelace');
+  assert.equal(essay.style.outline, undefined);
+  assert.equal(result.filled, 1);
+  assert.deepEqual([...result.needsYou].sort(), ['Email', 'Location', 'Name', 'Phone']);
+});
+
+test('a radio group is read from its legend and group label, not from its options', () => {
+  const group = (legend, ariaLabel) => {
+    const box = new FakeEl('div', { role: 'radiogroup', 'aria-label': ariaLabel });
+    return ['Yes', 'No'].map((value) => {
+      const el = new FakeEl('input', { type: 'radio', name: legend + ariaLabel, value, 'aria-label': value }, {
+        label: value, fieldset: fieldset(legend), props: { checked: false },
+      });
+      el.closest = (selector) => ({ fieldset: el.fieldset, '[role=radiogroup]': box })[selector] || null;
+      return el;
+    });
+  };
+  const uk = 'Are you authorized to work in the UK?';
+  const agree = group(uk, uk);
+  const conflict = group(uk, 'Are you authorized to work in the US?');
+  const result = load([...agree, ...conflict])(PROFILE);
+  assert.equal(agree[0].checked, true);
+  assert.equal(conflict[0].checked || conflict[1].checked, false);
+  assert.equal(result.answered, 1);
+  assert.deepEqual([...result.needsYou], [uk]);
+});
+
+// A small tree, for the code that looks around a field.
+class TreeEl extends FakeEl {
+  constructor(tag, attrs, ...children) {
+    super(tag, attrs);
+    this.textContent = children.map((c) => c.textContent ?? c).join(' ');
+    this.children = children.filter((c) => c instanceof TreeEl);
+    this.children.forEach((child, i) => {
+      child.parentElement = this;
+      child.previousElementSibling = this.children[i - 1] || null;
+    });
+  }
+  matches(selector) {
+    return selector.split(', ').some((s) => s === this.tagName.toLowerCase() || s === `[role=${this.attrs.role}]`);
+  }
+  querySelectorAll(selector) {
+    return this.children.flatMap((c) => [...(c.matches(selector) ? [c] : []), ...c.querySelectorAll(selector)]);
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+const h = (tag, ...children) => new TreeEl(tag, {}, ...children);
+function input(label, attrs = {}) {
+  const el = new TreeEl('input', { type: 'text', ...attrs });
+  el.labels = [h('label', label)];
+  return el;
+}
+const row = (el) => h('div', el.labels[0], el);
+
+test('a field belongs to the nearest title above it, not to an earlier section', () => {
+  const [name, school, city, wrapped, plain, own] = ['Name', 'Location', 'City', 'Name', 'Email', 'Phone'].map((l) => input(l));
+  h('form',
+    h('h2', 'Apply for this job'), row(name),
+    h('div', h('h3', 'Education'), row(school)),
+    row(city),
+    h('div', h('header', h('h3', 'References')), row(wrapped)),
+    h('div', h('div', 'Emergency contact'), row(plain)),
+    h('div', h('div', 'We may contact your current employer. '.repeat(3)), row(own)));
+  load([name, school, city, wrapped, plain, own])({ ...PROFILE, phone: '+44 20 7946 0958' });
+  assert.deepEqual(
+    [name, school, city, wrapped, plain, own].map((el) => el.value),
+    ['Ada Lovelace', '', PROFILE.location, '', '', '+44 20 7946 0958']
+  );
+  for (const el of [school, wrapped, plain]) assert.match(el.style.outline, /#f59e0b/);
+});
+
+test('the search for a title stops at the nearest heading and ignores paragraphs', () => {
+  const [name, nested, question] = ['Name', 'Name', 'Are you authorized to work in the UK?'].map((l) => input(l));
+  h('form',
+    h('div', 'References'), h('h3', 'Your details'), row(name),
+    h('div', 'References'), h('header', h('h3', 'Contact information')), row(nested),
+    h('p', 'We are a distributed company with teams in Canada, Germany, India and the United States.'), row(question));
+  load([name, nested, question])(PROFILE);
+  assert.deepEqual([name, nested, question].map((el) => el.value), ['Ada Lovelace', 'Ada Lovelace', 'Yes']);
+});
+
+test('hidden messages and option texts inside a label are not part of the question', () => {
+  const location = new FakeEl('input', { type: 'text' }, {
+    props: { labels: [{ innerText: 'Current location', textContent: 'Current location No location found' }] },
+  });
+  const options = [{ textContent: 'Select...', value: '' }, { textContent: 'Yes', value: '1' }, { textContent: 'No', value: '0' }];
+  const wrapped = new FakeEl('select', {}, {
+    label: 'Are you authorized to work in the UK? Select... Yes No',
+    props: { options, selectedIndex: 0, textContent: 'Select... Yes No' },
+  });
+  load([location, wrapped])(PROFILE);
+  assert.equal(location.value, PROFILE.location);
+  assert.equal(wrapped.selectedIndex, 1);
+});
+
+test('a first option that repeats the label is a prompt', () => {
+  const relocate = new FakeEl('select', {}, {
+    label: 'Willing to relocate *',
+    props: { selectedIndex: 0, options: [{ textContent: 'Willing to relocate', value: '' }, { textContent: 'Yes', value: '1' }] },
+  });
+  load([relocate])({ answers: { willing_to_relocate: true } });
+  assert.equal(relocate.selectedIndex, 1);
+});
+
+test('help text on the group of a radio question can stop the answer', () => {
+  const hint = new FakeEl('p', { id: 'hint' }, { props: { textContent: 'Answer No if you are authorized.' } });
+  const legend = { textContent: 'Are you authorized to work in the UK?' };
+  const group = new FakeEl('fieldset', { 'aria-describedby': 'hint' }, { props: { querySelector: () => legend } });
+  const radios = ['Yes', 'No'].map((value) =>
+    new FakeEl('input', { type: 'radio', name: 'auth', value }, { label: value, fieldset: group, parent: group, props: { checked: false } })
+  );
+  const result = load([...radios, hint])(PROFILE);
+  assert.deepEqual(radios.map((r) => r.checked), [false, false]);
+  assert.equal(result.needsYou.length, 1);
+});
+
+test('a disabled radio is never reported as answered', () => {
+  const radios = ['Yes', 'No'].map((value) =>
+    new FakeEl('input', { type: 'radio', name: 'auth', value }, {
+      label: value, fieldset: fieldset('Are you authorized to work in the UK?'), props: { checked: false, disabled: value === 'Yes' },
+    })
+  );
+  const result = load(radios)(PROFILE);
+  assert.equal(result.answered, 0);
+  assert.equal(result.needsYou.length, 1);
+});
+
+test('a custom dropdown is flagged, never typed into', () => {
+  const boxes = ['Location (City)', 'Country', 'Are you authorized to work in the UK?'].map(
+    (label) => new FakeEl('input', { type: 'text', role: 'combobox' }, { label })
+  );
+  const result = load(boxes)(PROFILE);
+  assert.deepEqual(boxes.map((el) => el.value), ['', '', '']);
+  assert.equal(result.needsYou.length, 3);
 });

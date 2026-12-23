@@ -11,16 +11,16 @@ way; the batch rebuild only records the new declared type, and stored values
 are untouched (``core.db.tables.UTCDateTime`` attaches UTC on read).
 """
 
-from typing import Sequence, Union
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 
 from alembic import op
 
 revision: str = "3f1c2a9d7e45"
-down_revision: Union[str, None] = "cbb284f817e8"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "cbb284f817e8"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 # (table, column, nullable)
 _COLUMNS: tuple[tuple[str, str, bool], ...] = (

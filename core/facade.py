@@ -9,15 +9,18 @@ session or the schema directly.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Callable, Optional
+from itertools import pairwise
+from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlmodel import col, select
 
-from .alerting import build_digest
+from .alerting import Digest, build_digest
 from .analytics import compute_funnel, generate_interview_questions
+from .analytics import interview_prep_note as _interview_prep_note
 from .apply import answer_preview, build_answers, resolve_apply_url, resume_attachment
 from .candidate import CandidateProfile, compute_completeness
 from .contact_finder import create_manual_contact as _create_manual_contact
@@ -43,6 +46,7 @@ from .enrichment import (
     filter_remote,
     is_internship,
     is_new_grad,
+    matches_words,
 )
 from .fetching import PoliteFetcher, RobotsDisallowed, detect, extract_jsonld_jobs
 from .ingestion import (
@@ -64,15 +68,28 @@ from .ingestion import (
     TheMuseSource,
     WorkableSource,
 )
-from .matching import DedupService, ScoringService, get_embedder
+from .matching import (
+    DedupService,
+    ScoringService,
+    cv_fingerprint,
+    get_embedder,
+    rank_jobs,
+    stale_scores,
+)
 from .models import ContactCandidate, CVProfile, EmailDraft, JobPosting
 from .normalize import (
-    compute_dedup_key,
     ensure_utc,
     normalize_company_name,
     utc_now,
 )
-from .outreach import ComplianceConfig, LIARecord, OutreachService, SendDecision
+from .outreach import (
+    ComplianceConfig,
+    LIARecord,
+    OutreachService,
+    SendDecision,
+    verify_email,
+)
+from .presentation import application_details_problem
 from .resume import generate_cover_letter as _generate_cover_letter
 from .resume import lint as ats_lint
 from .resume import (
@@ -89,6 +106,7 @@ from .storage import LocalStorage
 from .tracking import (
     BlacklistedCompanyError,
     DuplicateApplicationError,
+    InvalidTransition,
     TrackingService,
     follow_up_applies,
 )
@@ -133,7 +151,7 @@ _KEYLESS_AGGREGATORS: dict[str, Callable[[], JobSource]] = {
 
 
 def init_persistence() -> None:
-    """Ensure the schema exists. Safe to call on every app start."""
+    """Ensure the schema exists and is current. Cheap to call before any work."""
     init_db()
 
 
@@ -244,11 +262,6 @@ def restore_workspace(storage: LocalStorage) -> dict[str, Any] | None:
         },
         "page": snapshot.page,
     }
-    if cv is not None:
-        state["match_refresh_warning"] = (
-            "Your saved CV is restored. Choose Re-score matches in Pipeline before relying "
-            "on scores; saved job scores may have been calculated for another CV."
-        )
     if snapshot.preferences is not None:
         state["preferences"] = snapshot.preferences.model_dump()
     return {"state": state, "notices": list(dict.fromkeys(notices))}
@@ -273,21 +286,27 @@ def persist_cv(profile: CVProfile) -> int:
         return row.id
 
 
-def load_cv(cv_id: int) -> Optional[CVProfile]:
+def load_cv(cv_id: int) -> CVProfile | None:
     with get_session() as session:
         return CVRepository(session).get(cv_id)
 
 
-def saved_cv_profiles(limit: int = 20) -> list[dict[str, Any]]:
-    """List recent local profiles without decrypting their candidate payloads."""
+def saved_cv_profiles(limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+    """One page of local profiles, newest first, without decrypting any CV.
+
+    Pages are stable: equal save times fall back to the row id.
+    """
     if not 1 <= limit <= 100:
         raise ValueError("Profile limit must be between 1 and 100.")
+    if offset < 0:
+        raise ValueError("Profile offset must not be negative.")
     init_persistence()
     with get_session() as session:
         rows = session.exec(
             select(CVProfileRow.id, CVProfileRow.name, CVProfileRow.created_at)
             .where(col(CVProfileRow.payload).is_not(None))
             .order_by(col(CVProfileRow.created_at).desc(), col(CVProfileRow.id).desc())
+            .offset(offset)
             .limit(limit)
         ).all()
         # ``saved_label`` is for people; ``created_at`` stays ISO for machines.
@@ -300,6 +319,17 @@ def saved_cv_profiles(limit: int = 20) -> list[dict[str, Any]]:
             }
             for cv_id, name, created_at in rows
         ]
+
+
+def saved_cv_count() -> int:
+    """How many saved CVs :func:`saved_cv_profiles` can page through."""
+    init_persistence()
+    with get_session() as session:
+        return session.exec(
+            select(func.count())
+            .select_from(CVProfileRow)
+            .where(col(CVProfileRow.payload).is_not(None))
+        ).one()
 
 
 def save_candidate_profile(
@@ -325,7 +355,7 @@ def save_candidate_profile(
     return {"ok": True, "cv_id": cv_id}
 
 
-def load_candidate_profile(cv_id: int) -> Optional[CandidateProfile]:
+def load_candidate_profile(cv_id: int) -> CandidateProfile | None:
     """The answers saved for a CV; all-unknown if none yet, None if no CV."""
     init_persistence()
     with get_session() as session:
@@ -359,12 +389,10 @@ def profile_completeness(
 
 
 def _validation_message(exc: ValidationError) -> str:
-    return "; ".join(
-        f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
-    )
+    return application_details_problem(exc.errors())
 
 
-def job_for_drafting(job_id: int) -> Optional[JobPosting]:
+def job_for_drafting(job_id: int) -> JobPosting | None:
     """Load a persisted API job using the same domain model as pasted jobs."""
     with get_session() as session:
         row = JobRepository(session).get(job_id)
@@ -374,9 +402,8 @@ def job_for_drafting(job_id: int) -> Optional[JobPosting]:
 def persist_manual_job(job: JobPosting) -> int:
     """Keep user-selected/pasted jobs in the same pipeline as API postings."""
     init_persistence()
-    source_id = job.url or compute_dedup_key(job.title, job.company, job.location)
     with get_session() as session:
-        row = JobRepository(session).upsert(job, source="manual", source_id=source_id)
+        row = JobRepository(session).upsert(job, source="manual", source_id=job.url)
         assert row.id is not None  # upsert flushes the inserted row
         return row.id
 
@@ -409,17 +436,24 @@ def ingest_ats(
 
 
 def link_companies(session) -> int:
-    """Ensure every job points at a Company row.
+    """Ensure every job points at the Company row of its own employer.
 
     Ingestion stores the company *name* on the job; enrichment (visa,
     Glassdoor, layoffs) lives on ``Company``. This backfills the link so the
-    two can be joined per job.
+    two can be joined per job, and corrects a link left over from an earlier
+    employer name. Company rows are never deleted. Returns the links set.
     """
     repo = JobRepository(session)
     companies = CompanyRepository(session)
+    names = {c.id: c.normalized_name for c in session.exec(select(Company)).all()}
     linked = 0
     for row in repo.list(include_duplicates=True):
-        if row.company_id is not None or not row.company_name:
+        if not row.company_name:
+            row.company_id = None
+            continue
+        if row.company_id is not None and names.get(
+            row.company_id
+        ) == normalize_company_name(row.company_name):
             continue
         row.company_id = companies.get_or_create(row.company_name).id
         session.add(row)
@@ -441,9 +475,29 @@ _KEYWORD_PARAM = {
 }
 
 
+_PROVIDER_LABELS = {
+    "remotive": "Remotive",
+    "arbeitnow": "Arbeitnow",
+    "jobicy": "Jobicy",
+    "remoteok": "RemoteOK",
+    "himalayas": "Himalayas",
+    "themuse": "The Muse",
+    "adzuna": "Adzuna (needs a free API key)",
+}
+
+
 def aggregator_providers() -> list[str]:
-    """Every aggregator/board provider ``ingest_aggregator`` accepts."""
-    return sorted({*_KEYLESS_AGGREGATORS, "themuse", "adzuna"})
+    """Every aggregator/board provider ``ingest_aggregator`` accepts.
+
+    The first entry is what a new user searches by default, so boards that
+    work without setup come first and Adzuna, which requires a key, last.
+    """
+    return [*_KEYLESS_AGGREGATORS, "themuse", "adzuna"]
+
+
+def provider_label(provider: str) -> str:
+    """The board's own name for a provider id, or the id if it has none."""
+    return _PROVIDER_LABELS.get(provider.lower(), provider)
 
 
 def aggregator_supports_keywords(provider: str) -> bool:
@@ -451,7 +505,7 @@ def aggregator_supports_keywords(provider: str) -> bool:
     return provider.lower() in _KEYWORD_PARAM
 
 
-def attribution_notice(provider: str) -> Optional[str]:
+def attribution_notice(provider: str) -> str | None:
     """The attribution text the UI must display for this source, if any."""
     return ATTRIBUTION.get(provider.lower())
 
@@ -549,7 +603,7 @@ def refresh_matches(cv: CVProfile) -> int:
         return ScoringService(session, embedder=embedder).score_all(cv)
 
 
-def top_jobs(
+def search_jobs(
     limit: int = 25,
     min_score: float = 0.0,
     remote_only: bool = False,
@@ -557,8 +611,28 @@ def top_jobs(
     new_grad_only: bool = False,
     internships_only: bool = False,
     sponsors_visa_only: bool = False,
-) -> list[dict[str, Any]]:
-    """Non-duplicate jobs, best match first, with optional filters applied."""
+    cv: CVProfile | None = None,
+    query: str = "",
+    location: str = "",
+    source: str = "",
+) -> dict[str, Any]:
+    """Non-duplicate jobs, best match first, filtered before ``limit`` applies.
+
+    Pass the active ``cv``: stored scores are shared by every session, so only
+    those computed from this CV and the current posting are shown, filtered or
+    ranked. Any other score is withheld and flagged ``score_stale``.
+
+    ``query`` (title, company, description) and ``location`` are plain text
+    searches in which every word must occur; a remote job also answers
+    "remote". ``source`` is one of the returned ``sources``. Returns:
+
+    - ``jobs``: at most ``limit`` cards
+    - ``total``: how many jobs pass the filters, shown or not
+    - ``available``: how many jobs there are without any filter
+    - ``stale_scores``: how many pass every filter except ``min_score`` but
+      hold an out-of-date score, which a minimum therefore hides
+    - ``sources``: every source among the available jobs
+    """
     with get_session() as session:
         rows = JobRepository(session).list(include_duplicates=False)
 
@@ -577,9 +651,23 @@ def top_jobs(
                 for r in rows
                 if normalize_company_name(r.company_name or "") not in blacklisted
             ]
+        available = len(rows)
+        sources = sorted({r.source for r in rows})
 
-        if min_score:
-            rows = filter_by_min_score(rows, min_score)
+        if source:
+            rows = [r for r in rows if r.source == source]
+        if location.strip():
+            rows = [
+                r
+                for r in rows
+                if matches_words(location, r.location, "remote" if r.remote else None)
+            ]
+        if query.strip():
+            rows = [
+                r
+                for r in rows
+                if matches_words(query, r.title, r.company_name, r.description)
+            ]
         if remote_only:
             rows = filter_remote(rows)
         if max_ghost_score is not None:
@@ -602,15 +690,36 @@ def top_jobs(
                 and getattr(companies.get(r.company_id), "sponsors_visa", False)
             ]
 
-        rows.sort(key=lambda r: r.match_score or 0, reverse=True)
-        return [
-            _job_to_dict(r, companies.get(r.company_id) if r.company_id else None)
-            for r in rows[:limit]
-        ]
+        stale = stale_scores(rows, cv_fingerprint(cv) if cv else None)
+        if min_score:
+            rows = filter_by_min_score(
+                [r for r in rows if r.id not in stale], min_score
+            )
+
+        return {
+            "jobs": [
+                _job_to_dict(
+                    r,
+                    companies.get(r.company_id) if r.company_id else None,
+                    stale.get(r.id),
+                )
+                for r in rank_jobs(rows, stale)[:limit]
+            ],
+            "total": len(rows),
+            "available": available,
+            "stale_scores": len(stale),
+            "sources": sources,
+        }
 
 
-def _job_to_dict(row, company=None) -> dict[str, Any]:
-    explanation = row.match_explanation or {}
+def top_jobs(limit: int = 25, **filters: Any) -> list[dict[str, Any]]:
+    """Just the cards of :func:`search_jobs`, which documents the filters."""
+    return search_jobs(limit=limit, **filters)["jobs"]
+
+
+def _job_to_dict(row, company=None, stale_reason: str | None = None) -> dict[str, Any]:
+    """A job card. A stale score is withheld, so no caller can show it as current."""
+    explanation = {} if stale_reason else row.match_explanation or {}
     return {
         "id": row.id,
         "title": row.title,
@@ -621,9 +730,12 @@ def _job_to_dict(row, company=None) -> dict[str, Any]:
         "source_id": row.source_id,
         "attribution": attribution_notice(row.source),
         "remote": row.remote,
-        "score": row.match_score,
+        "score": None if stale_reason else row.match_score,
+        "score_stale": stale_reason is not None,
+        "score_stale_reason": stale_reason,
         "matched": explanation.get("matched_keywords", []),
         "missing": explanation.get("missing_keywords", []),
+        "match_note": explanation.get("note"),
         "salary_min": row.salary_min,
         "salary_max": row.salary_max,
         "salary_currency": row.salary_currency,
@@ -647,28 +759,52 @@ def add_to_pipeline(job_id: int, cv_profile_id: int | None = None) -> dict[str, 
     with get_session() as session:
         job = JobRepository(session).get(job_id)
         if job is None:
-            return {"ok": False, "error": "job not found"}
+            return {"ok": False, "error": "This posting is no longer available."}
         try:
             app = TrackingService(session).create_application(job, cv_profile_id)
             return {"ok": True, "application_id": app.id, "status": app.status.value}
         except DuplicateApplicationError as exc:
-            return {"ok": False, "error": f"duplicate: {exc}"}
+            return {
+                "ok": False,
+                "error": f"duplicate: {exc}",
+                "application_id": exc.application_id,
+                "status": exc.status.value,
+            }
         except BlacklistedCompanyError as exc:
             return {"ok": False, "error": f"blacklisted: {exc}"}
 
 
+#: ``error`` strings from tracking writes are shown to people as they are.
+_APPLICATION_GONE = "This application is no longer in your pipeline."
+
+
 def advance_application(application_id: int, new_status: str) -> dict[str, Any]:
+    """Move an application to another stage, or say which stage it is really at.
+
+    A database failure raises after its transaction is rolled back; the
+    stored status is unchanged either way.
+    """
     from .db.tables import ApplicationRow
 
+    try:
+        target = ApplicationStatus(new_status)
+    except ValueError:
+        return {"ok": False, "error": "Choose one of the listed stages."}
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
+            return {"ok": False, "error": _APPLICATION_GONE}
         try:
-            TrackingService(session).transition(app, ApplicationStatus(new_status))
-            return {"ok": True, "status": new_status}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            TrackingService(session).transition(app, target)
+        except InvalidTransition:
+            return {
+                "ok": False,
+                "error": (
+                    f"It is at {app.status.value.title()}, which cannot move to "
+                    f"{target.value.title()}."
+                ),
+            }
+        return {"ok": True, "status": target.value}
 
 
 def _application_card(app, job, as_of: datetime) -> dict[str, Any]:
@@ -692,13 +828,14 @@ def _application_card(app, job, as_of: datetime) -> dict[str, Any]:
         "job_id": job.id if job else None,
         "title": job.title if job else "(job removed)",
         "company": job.company_name if job else "",
+        "location": (job.location or "") if job else "",
         "url": job.url if job else None,
         "status": app.status.value,
         "notes": app.notes or "",
         "applied_at": applied.isoformat() if applied else None,
         "days_since_applied": (as_of - applied).days if applied else None,
         "next_follow_up": due.isoformat() if due else None,
-        "days_until_follow_up": (due - as_of).days if due else None,
+        "days_until_follow_up": (due.date() - as_of.date()).days if due else None,
         "overdue": bool(due and due <= as_of),
     }
 
@@ -739,14 +876,20 @@ def due_followups() -> list[dict[str, Any]]:
 
 
 def snooze_followup(application_id: int, days: int) -> dict[str, Any]:
-    """Push an application's follow-up date out by ``days``."""
+    """Push an application's follow-up ``days`` out, never into the past.
+
+    ``next_follow_up`` is ``None`` when the stage takes no reminder.
+    """
     from .db.tables import ApplicationRow
 
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
-        TrackingService(session).snooze_followup(app, days)
+            return {"ok": False, "error": _APPLICATION_GONE}
+        try:
+            TrackingService(session).snooze_followup(app, days)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         return {
             "ok": True,
             "next_follow_up": app.next_follow_up_at.isoformat()
@@ -762,7 +905,7 @@ def set_application_notes(application_id: int, notes: str) -> dict[str, Any]:
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
+            return {"ok": False, "error": _APPLICATION_GONE}
         app.notes = notes
         app.updated_at = utc_now()
         session.add(app)
@@ -810,6 +953,8 @@ def export_all_data(storage: LocalStorage) -> str:
             applications.append(
                 {
                     "application_id": app.id,
+                    # Same id as cv_profiles/saved_cv_<id>.json; null if none.
+                    "cv_profile_id": app.cv_profile_id,
                     "title": job.title if job else None,
                     "company": job.company_name if job else None,
                     "location": job.location if job else None,
@@ -846,7 +991,7 @@ def export_all_data(storage: LocalStorage) -> str:
     return storage.create_export_zip(extra=extra)
 
 
-def _iso(value: Optional[datetime]) -> Optional[str]:
+def _iso(value: datetime | None) -> str | None:
     return ensure_utc(value).isoformat() if value else None
 
 
@@ -873,27 +1018,36 @@ def funnel() -> dict[str, Any]:
             "withdrawn": f.withdrawn,
             "conversion": {
                 f"{a.value}_to_{b.value}": f.conversion(a, b)
-                for a, b in zip(ladder, ladder[1:])
+                for a, b in pairwise(ladder)
             },
         }
 
 
-def digest_markdown(limit: int = 10) -> str:
+def _digest(cv: CVProfile | None, limit: int) -> Digest:
     with get_session() as session:
         rows = JobRepository(session).list(include_duplicates=False)
-        return build_digest(rows, limit=limit).to_markdown()
+        stale = stale_scores(rows, cv_fingerprint(cv) if cv else None)
+        return build_digest(rows, limit=limit, stale=stale)
 
 
-def digest_rss(limit: int = 10) -> str:
+def digest_markdown(limit: int = 10, cv: CVProfile | None = None) -> str:
+    """Top jobs as Markdown; only scores current for ``cv`` are quoted."""
+    return _digest(cv, limit).to_markdown()
+
+
+def digest_rss(limit: int = 10, cv: CVProfile | None = None) -> str:
     """The same digest as an RSS feed (for feed readers / static hosting)."""
-    with get_session() as session:
-        rows = JobRepository(session).list(include_duplicates=False)
-        return build_digest(rows, limit=limit).to_rss()
+    return _digest(cv, limit).to_rss()
 
 
 def interview_questions(job: JobPosting, limit: int = 10) -> list[str]:
     """Likely interview questions derived from the job description."""
     return generate_interview_questions(job, limit=limit)
+
+
+def interview_prep_note(job: JobPosting) -> str | None:
+    """A caveat to show beside questions that are not specific to this job."""
+    return _interview_prep_note(job)
 
 
 # --------------------------------------------------------------------------- #
@@ -992,22 +1146,18 @@ def create_gmail_draft(
 
 
 def record_opt_out(email: str) -> None:
+    """Block all later outreach to an address. Raises ``ValueError`` for a typo.
+
+    Only a keyed hash is stored, so a mistyped address could never be noticed.
+    """
+    email = email.strip()
+    if not verify_email(email, resolver=lambda _: None, require_mx=False).syntax_ok:
+        raise ValueError("Enter a valid email address, such as name@company.com.")
     with get_session() as session:
         OutreachService(
             session,
             ComplianceConfig("x", "x@x.com", "addr", "mailto:x@x.com"),
         ).opt_out(email)
-
-
-def job_from_dict(d: dict[str, Any]) -> JobPosting:
-    """Rehydrate a JobPosting from a top_jobs() card (for tailoring/scoring)."""
-    with get_session() as session:
-        row = JobRepository(session).get(d["id"])
-        return (
-            row_to_job(row)
-            if row
-            else JobPosting(title=d["title"], company=d["company"])
-        )
 
 
 # --------------------------------------------------------------------------- #
@@ -1203,6 +1353,8 @@ def mark_applied(job_id: int, cv_profile_id: int | None = None) -> dict[str, Any
     the follow-up reminder). A further-along status is left alone
     (``changed: False``); a closed (rejected/withdrawn) one is reported.
     """
+    from .db.tables import ApplicationRow
+
     init_persistence()
     with get_session() as session:
         job = JobRepository(session).get(job_id)
@@ -1215,6 +1367,9 @@ def mark_applied(job_id: int, cv_profile_id: int | None = None) -> dict[str, Any
                 app = tracker.create_application(job, cv_profile_id)
             except BlacklistedCompanyError as exc:
                 return {"ok": False, "error": f"blacklisted: {exc}"}
+            except DuplicateApplicationError as exc:  # added by another session
+                app = session.get(ApplicationRow, exc.application_id)
+                assert app is not None
         if app.status in (ApplicationStatus.REJECTED, ApplicationStatus.WITHDRAWN):
             return {
                 "ok": False,

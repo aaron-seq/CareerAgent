@@ -22,7 +22,7 @@ from core.contact_finder import ContactFinder
 from core.cv_parser import CVParser
 from core.gmail_drafts import GmailDraftClient
 from core.job_finder import JobFinder
-from core.logging_config import LOG_LEVEL_ENV, configure_logging
+from core.logging_config import LOG_LEVEL_ENV, configure_logging, safe_url
 from core.models import SearchQuery
 
 CANDIDATE_NAME = "Jane Privateperson"
@@ -102,7 +102,9 @@ class TestCVParserLogging:
         assert len(records) == 2
         assert "pdfplumber" in records[0].getMessage()
         assert "pypdf" in records[1].getMessage()
-        assert all(r.exc_info for r in records)
+        # The type only: a PDF library's message can quote the CV.
+        assert all("RuntimeError" in r.getMessage() for r in records)
+        assert not any(r.exc_info for r in records)
         _assert_no_pii(caplog)
 
     @patch("core.cv_parser.pdfplumber.open", side_effect=RuntimeError("no annots"))
@@ -114,7 +116,7 @@ class TestCVParserLogging:
         records = _warnings(caplog, "core.cv_parser")
         assert len(records) == 1
         assert "hyperlink" in records[0].getMessage()
-        assert records[0].exc_info
+        assert "RuntimeError" in records[0].getMessage()
 
 
 class TestContactFinderLogging:
@@ -123,15 +125,20 @@ class TestContactFinderLogging:
         llm.generate_json.return_value = ["q1", "q2"]
         finder = ContactFinder(llm)
         finder.ddgs = Mock()
-        finder.ddgs.text.side_effect = RuntimeError("rate limited")
+        # The search library puts the full request URL in its exceptions.
+        finder.ddgs.text.side_effect = [
+            RuntimeError("https://search.example.com/?q=Private+Company 202 Ratelimit"),
+            [],
+        ]
         caplog.set_level(logging.DEBUG, logger="core.contact_finder")
 
         with patch("core.contact_finder.time.sleep"):
-            assert finder.find_contacts("Acme", "Engineer") == []
+            assert finder.find_contacts("Private Company", "Engineer") == []
 
         records = _warnings(caplog, "core.contact_finder")
-        assert len(records) == 2
-        assert all(r.exc_info for r in records)
+        assert len(records) == 1
+        assert "RuntimeError" in records[0].getMessage()
+        assert "Private" not in _rendered(caplog)
 
 
 class TestJobFinderLogging:
@@ -148,7 +155,7 @@ class TestJobFinderLogging:
         assert len(records) == 1
         assert records[0].exc_info
 
-    @patch("core.job_finder.requests.get", side_effect=RuntimeError("timeout"))
+    @patch("core.job_finder.PoliteFetcher.get", side_effect=RuntimeError("timeout"))
     def test_failed_job_fetch_is_logged_with_url(self, _get, caplog):
         caplog.set_level(logging.DEBUG, logger="core.job_finder")
         url = "https://jobs.example.com/123"
@@ -158,7 +165,30 @@ class TestJobFinderLogging:
         records = _warnings(caplog, "core.job_finder")
         assert len(records) == 1
         assert url in records[0].getMessage()
-        assert records[0].exc_info
+        assert "RuntimeError" in records[0].getMessage()
+
+    def test_failed_job_fetch_never_logs_url_secrets(self, caplog):
+        """Codex review on #76: a pasted signed/referral link can carry an
+        email or token in its query or userinfo. Neither the message nor the
+        exception (HTTP libraries embed the full URL in theirs) may log it."""
+        caplog.set_level(logging.DEBUG, logger="core.job_finder")
+        url = (
+            "https://user:pa55@jobs.example.com/apply/123"
+            "?email=jordan%40example.com&token=s3cr3t#ref=abc"
+        )
+        with patch(
+            "core.job_finder.PoliteFetcher.get",
+            side_effect=ConnectionError(f"Max retries exceeded with url: {url}"),
+        ):
+            assert JobFinder(Mock()).fetch_job_details(url) is None
+
+        records = _warnings(caplog, "core.job_finder")
+        assert len(records) == 1
+        assert "https://jobs.example.com/apply/123" in records[0].getMessage()
+        assert not records[0].exc_info
+        rendered = _rendered(caplog)
+        for secret in ("jordan", "s3cr3t", "pa55", "user:", "ref=abc"):
+            assert secret not in rendered
 
 
 class TestGmailDraftsLogging:
@@ -298,3 +328,21 @@ class TestConfigureLogging:
             if getattr(h, "_careeragent", False)
         ]
         assert len(owned) == 1
+
+
+class TestSafeUrl:
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            (
+                "https://jobs.example.com/a/1?email=x%40y.z#frag",
+                "https://jobs.example.com/a/1",
+            ),
+            ("https://u:p@host.example:8443/p?t=1", "https://host.example:8443/p"),
+            ("http://example.com", "http://example.com"),
+            ("not a url", "<unparseable url>"),
+            ("", "<unparseable url>"),
+        ],
+    )
+    def test_keeps_only_scheme_host_and_path(self, raw, expected):
+        assert safe_url(raw) == expected

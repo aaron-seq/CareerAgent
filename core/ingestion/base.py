@@ -15,7 +15,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
 
 import httpx
 from dateutil import parser as date_parser
@@ -28,7 +27,7 @@ DEFAULT_TIMEOUT = 15.0
 USER_AGENT = "CareerAgent/1.0 (+https://github.com/aaron-seq/CareerAgent)"
 
 
-def parse_date(value: Optional[str]) -> Optional[datetime]:
+def parse_date(value: str | None) -> datetime | None:
     """Best-effort parse of a provider's date string; None if unusable.
 
     Lives here rather than in ``aggregators`` so the ATS adapters can use it
@@ -53,13 +52,13 @@ class FetchedJob:
 
     job: JobPosting
     source: str
-    source_id: Optional[str] = None
+    source_id: str | None = None
     remote: bool = False
-    salary_min: Optional[float] = None
-    salary_max: Optional[float] = None
-    salary_currency: Optional[str] = None
-    employment_type: Optional[str] = None
-    date_posted: Optional[datetime] = None
+    salary_min: float | None = None
+    salary_max: float | None = None
+    salary_currency: str | None = None
+    employment_type: str | None = None
+    date_posted: datetime | None = None
 
 
 class JobSource(ABC):
@@ -79,6 +78,14 @@ class JobSource(ABC):
         resp = client.get(url, headers=headers, timeout=DEFAULT_TIMEOUT, **kwargs)
         resp.raise_for_status()
         return resp.json()
+
+
+def _describe(exc: Exception) -> str:
+    """Explain a failed fetch without its URL, whose query can hold an API key."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        return f"HTTP {response.status_code} from {exc.request.url.host}"
+    return str(exc) or type(exc).__name__
 
 
 @dataclass
@@ -109,7 +116,7 @@ class IngestionService:
         try:
             fetched = source.fetch(client, **params)
         except Exception as exc:  # network / parse failures isolated per source
-            result.errors.append(f"{source.source}: {exc}")
+            result.errors.append(f"{source.source}: {_describe(exc)}")
             return result
         finally:
             if owns_client:
@@ -117,8 +124,11 @@ class IngestionService:
 
         result.warnings.extend(getattr(source, "warnings", []))
         result.fetched = len(fetched)
+        kept_descriptions = 0
         for fj in fetched:
             row = self.jobs.upsert(fj.job, source=fj.source, source_id=fj.source_id)
+            if row.description and not fj.job.description.strip():
+                kept_descriptions += 1
             row.remote = fj.remote
             row.salary_min = fj.salary_min
             row.salary_max = fj.salary_max
@@ -131,5 +141,10 @@ class IngestionService:
             row.date_posted = ensure_utc(fj.date_posted) if fj.date_posted else None
             self.session.add(row)
             result.upserted += 1
+        if kept_descriptions:
+            result.warnings.append(
+                f"{source.source} sent no description for {kept_descriptions} "
+                "already saved job(s); the earlier text was kept."
+            )
         self.session.flush()
         return result

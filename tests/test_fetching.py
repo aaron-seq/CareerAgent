@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 import respx
 
+from core.db.repository import JobRepository
 from core.fetching import (
     PoliteFetcher,
     RobotsDisallowed,
@@ -115,6 +118,61 @@ def test_extract_jsonld_ignores_malformed_and_nonjob():
     assert extract_jsonld_jobs(html) == []
 
 
+def _jsonld_page(identifier, company="Acme Corp", **fields) -> str:
+    posting = {
+        "@type": "JobPosting",
+        "title": "Engineer",
+        "hiringOrganization": {"name": company},
+        "identifier": identifier,
+        **fields,
+    }
+    return f'<script type="application/ld+json">{json.dumps(posting)}</script>'
+
+
+@pytest.mark.parametrize(
+    ("identifier", "expected"),
+    [
+        ({"@type": "PropertyValue", "value": "42"}, "jobs.example.com|acme|42"),
+        ({"@type": "PropertyValue", "value": 42}, "jobs.example.com|acme|42"),
+        ([{"@type": "PropertyValue", "value": "42"}], "jobs.example.com|acme|42"),
+        ("42", "jobs.example.com|acme|42"),
+        ({"@type": "PropertyValue", "name": "Acme"}, None),
+        ({"value": None}, None),
+        ({"value": " "}, None),
+        ([], None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_jsonld_source_id_is_scoped_or_absent(identifier, expected):
+    (found,) = extract_jsonld_jobs(
+        _jsonld_page(identifier), page_url="https://jobs.example.com/x"
+    )
+    assert found.source_id == expected
+
+
+def test_jsonld_source_id_of_another_script_is_the_one_already_stored():
+    (found,) = extract_jsonld_jobs(
+        _jsonld_page("42", "«Ромашка»"), page_url="https://example.com/x"
+    )
+    assert found.source_id == "example.com|«ромашка»|42"
+
+
+def test_jsonld_postings_of_two_employers_do_not_overwrite_each_other(session):
+    """Both used to be stored as "42" (or "None"), one replacing the other."""
+    repo = JobRepository(session)
+    for identifier in ({"value": "42"}, {"name": "no value"}):
+        rows = [
+            repo.upsert(found.job, found.source, found.source_id)
+            for company in ("Acme", "Globex")
+            for found in extract_jsonld_jobs(
+                _jsonld_page(identifier, company), page_url="https://example.com/jobs"
+            )
+        ]
+        assert [row.company_name for row in rows] == ["Acme", "Globex"]
+    assert repo.count() == 4
+
+
 # --------------------------------------------------------------------------- #
 # Polite fetcher
 # --------------------------------------------------------------------------- #
@@ -197,3 +255,37 @@ def test_polite_fetcher_retries_on_5xx():
         resp = fetcher.get("https://flaky.example/p", use_cache=False)
     assert resp.text == "recovered"
     assert route.call_count == 2
+
+
+@respx.mock
+def test_polite_fetcher_follows_redirects_and_asks_each_site():
+    """A moved careers page used to read as an empty one."""
+    for host in ("old", "new"):
+        respx.get(f"https://{host}.example/robots.txt").mock(
+            return_value=httpx.Response(200, text="User-agent: *\nDisallow: /private")
+        )
+    old = "https://old.example"
+    respx.get(f"{old}/jobs").mock(
+        return_value=httpx.Response(301, headers={"location": "/careers"})
+    )
+    respx.get(f"{old}/careers").mock(
+        return_value=httpx.Response(302, headers={"location": "https://new.example/a"})
+    )
+    respx.get("https://new.example/a").mock(
+        return_value=httpx.Response(200, text="moved here")
+    )
+    respx.get(f"{old}/hidden").mock(
+        return_value=httpx.Response(
+            302, headers={"location": "https://new.example/private/1"}
+        )
+    )
+    respx.get(f"{old}/loop").mock(
+        return_value=httpx.Response(302, headers={"location": "/loop"})
+    )
+    with httpx.Client() as client:
+        fetcher = PoliteFetcher(client=client, sleep=lambda *_: None)
+        assert fetcher.get(f"{old}/jobs").text == "moved here"
+        with pytest.raises(RobotsDisallowed):
+            fetcher.get(f"{old}/hidden")
+        with pytest.raises(httpx.TooManyRedirects):
+            fetcher.get(f"{old}/loop")

@@ -4,18 +4,40 @@ Local storage for drafts and export to JSON/ZIP
 
 from __future__ import annotations
 
-import hashlib
 import json
+import logging
 import os
 import re
-import tempfile
+import secrets
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, List, Mapping
+from typing import Any
 from zipfile import ZipFile
 
+from cryptography.fernet import InvalidToken
+
+from .atomic import atomic_write
 from .db.crypto import decrypt_payload, encrypt_payload
 from .models import CVProfile, EmailDraft, JobPosting, WhatsAppDraft
 from .normalize import compute_dedup_key
+
+logger = logging.getLogger(__name__)
+
+
+def _posting_key(data: dict) -> str:
+    """The key the database uses, for the content of a saved job posting."""
+    return compute_dedup_key(
+        str(data.get("title", "")), str(data.get("company", "")), data.get("location")
+    )
+
+
+def _holds(path: Path, key: str) -> bool:
+    """Whether a file holds this posting; False when it cannot be read."""
+    try:
+        data = decrypt_payload(json.loads(path.read_text(encoding="utf-8")))
+        return _posting_key(data) == key
+    except (InvalidToken, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 class LocalStorage:
@@ -25,6 +47,8 @@ class LocalStorage:
         self.storage_dir = (
             storage_dir or os.getenv("STORAGE_PATH") or "careeragent_data"
         )
+        #: Files the last export could not read and therefore left out.
+        self.export_skipped: list[str] = []
         self._ensure_directories()
 
     def _ensure_directories(self):
@@ -41,23 +65,24 @@ class LocalStorage:
         for dir_path in dirs:
             os.makedirs(dir_path, exist_ok=True)
 
-    def _new_path(self, subdir: str, name: str, suffix: str) -> str:
+    def _new_path(self, subdir: str, name: str, suffix: str) -> Path:
         # Source/LLM-provided company names are labels, never path components.
         safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", name).strip("._")[:80] or "artifact"
-        descriptor, path = tempfile.mkstemp(
-            dir=os.path.join(self.storage_dir, subdir),
-            prefix=f"{safe_name}_",
-            suffix=suffix,
-        )
-        os.close(descriptor)  # mkstemp gives each artifact a unique, mode-0600 file
-        return path
+        # Random rather than reserved: an empty placeholder would already be
+        # visible to the draft list and the export if the write never finished.
+        unique = f"{safe_name}_{secrets.token_hex(8)}{suffix}"
+        return Path(self.storage_dir, subdir, unique)
+
+    @staticmethod
+    def _write_encrypted(path: Path, data: dict) -> None:
+        payload = json.dumps(encrypt_payload(data), indent=2).encode("utf-8")
+        with atomic_write(path) as file:
+            file.write(payload)
 
     def _save_json(self, subdir: str, name: str, data: dict) -> str:
-        payload = encrypt_payload(data)
-        filepath = self._new_path(subdir, name, ".json")
-        with open(filepath, "w", encoding="utf-8") as file:
-            json.dump(payload, file, indent=2)
-        return filepath
+        path = self._new_path(subdir, name, ".json")
+        self._write_encrypted(path, data)
+        return str(path)
 
     def encrypt_legacy_artifacts(self) -> int:
         """Explicitly migrate plaintext JSON after the user backs up data/key.
@@ -80,20 +105,7 @@ class LocalStorage:
                 if data.get("format") == "careeragent.fernet.v1":
                     decrypt_payload(data)  # verify the key, without rewriting
                     continue
-                payload = encrypt_payload(data)
-                with tempfile.NamedTemporaryFile(
-                    dir=path.parent,
-                    mode="w",
-                    encoding="utf-8",
-                    suffix=".part",
-                    delete=False,
-                ) as file:
-                    temporary = Path(file.name)
-                    json.dump(payload, file)
-                try:
-                    temporary.replace(path)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                self._write_encrypted(path, data)
                 changed += 1
         return changed
 
@@ -116,86 +128,20 @@ class LocalStorage:
     def save_job_posting(self, job: JobPosting) -> str:
         """Save a job posting, one file per posting.
 
-        Keyed on the same title/company/location fingerprint the DB dedups
-        on, and replaced atomically, so re-selecting a posting (often with a
-        different relevance score) updates its backup instead of minting a
-        second file that the export would then carry twice.
+        The file that already holds the posting is replaced atomically, so
+        re-selecting one (often with a different relevance score) updates its
+        backup. It is found by content: older versions named files after a
+        shorter key, which several postings can share.
         """
-        path = self._job_posting_path(job.title, job.company, job.location)
-        payload = encrypt_payload(job.model_dump())
-        with tempfile.NamedTemporaryFile(
-            dir=path.parent,
-            mode="w",
-            encoding="utf-8",
-            suffix=".part",
-            delete=False,
-        ) as file:  # mode 0600, like mkstemp
-            temporary = Path(file.name)
-            json.dump(payload, file, indent=2)
-        try:
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        data = job.model_dump()
+        key = _posting_key(data)
+        folder = Path(self.storage_dir, "job_postings")
+        path = next(
+            (file for file in sorted(folder.glob("*.json")) if _holds(file, key)),
+            self._new_path("job_postings", f"job_{job.company}", ".json"),
+        )
+        self._write_encrypted(path, data)
         return str(path)
-
-    def _job_posting_path(self, title: str, company: str, location: str | None) -> Path:
-        key = compute_dedup_key(title, company, location)
-        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", company).strip("._")[:60] or "job"
-        return Path(self.storage_dir, "job_postings", f"job_{safe}_{digest}.json")
-
-    def export_to_markdown(self, draft: EmailDraft) -> str:
-        """Export email draft as markdown"""
-        filepath = self._new_path("exports", f"email_{draft.company}", ".md")
-
-        markdown = f"""# Email Draft for {draft.job_title} at {draft.company}
-
-**Created:** {draft.created_at}
-**Recipient:** {draft.recipient_name or "TBD"}
-**To:** {draft.recipient_email or "TBD"}
-
----
-
-## Subject
-
-{draft.subject}
-
----
-
-## Body
-
-{draft.body}
-
----
-
-## Metadata
-
-- **Word Count:** {draft.word_count}
-- **Job Title:** {draft.job_title}
-- **Company:** {draft.company}
-- **Gmail Draft ID:** {draft.gmail_draft_id or "Not created"}
-
----
-
-## Personalization Plan
-
-**Angle:** {draft.personalization_plan.angle if draft.personalization_plan else "N/A"}
-
-**Technical Hook:** {draft.personalization_plan.technical_hook if draft.personalization_plan else "N/A"}
-
-**Impact Hook:** {draft.personalization_plan.impact_hook if draft.personalization_plan else "N/A"}
-
-**Company Hook:** {draft.personalization_plan.company_hook if draft.personalization_plan else "N/A"}
-
----
-
-*Generated by CareerAgent - Local AI Career Agent*
-"""
-
-        with open(filepath, "w", encoding="utf-8") as f:
-            f.write(markdown)
-
-        return filepath
 
     def create_export_zip(
         self,
@@ -208,10 +154,14 @@ class LocalStorage:
         archive path to JSON-serializable data the caller wants included
         (the facade passes the user's DB-held pipeline and CV profiles; this
         module stays independent of the DB). A ``README.txt`` lists every
-        entry so the user can see what the bundle actually contains.
+        entry so the user can see what the bundle actually contains, and names
+        any artifact that could not be read instead of failing the whole export.
         """
-        zip_filepath = self._new_path("exports", name, ".zip")
         entries: dict[str, str] = {}
+        skipped: list[str] = []
+        self.export_skipped = skipped
+        decrypted = False
+        undecryptable: InvalidToken | None = None
         # Job postings saved before saves were idempotent can exist several
         # times on disk; export each posting once, keeping the newest copy.
         jobs: dict[str, tuple[float, str, str]] = {}
@@ -226,23 +176,38 @@ class LocalStorage:
                     continue
                 arcname = os.path.relpath(file_path, self.storage_dir)
                 arcname = arcname.replace(os.sep, "/")
-                if file.endswith(".md"):
-                    entries[arcname] = Path(file_path).read_text(encoding="utf-8")
+                try:
+                    content = Path(file_path).read_text(encoding="utf-8")
+                    if file.endswith(".md"):
+                        entries[arcname] = content
+                        continue
+                    stored = json.loads(content)
+                    if isinstance(stored, dict) and "refresh_token" in stored:
+                        continue  # a sign-in token, if GMAIL_TOKEN_PATH points here
+                    data = decrypt_payload(stored)
+                except InvalidToken as error:
+                    undecryptable = error
+                    skipped.append(f"{arcname} (cannot be decrypted with this key)")
                     continue
-                with open(file_path, encoding="utf-8") as source:
-                    data = decrypt_payload(json.load(source))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    # Truncated by an interrupted write of an older version, or
+                    # not an artifact at all.
+                    skipped.append(f"{arcname} (damaged or unreadable)")
+                    continue
+                decrypted = decrypted or data is not stored
                 text = json.dumps(data, indent=2)
                 if arcname.startswith("job_postings/") and isinstance(data, dict):
-                    key = compute_dedup_key(
-                        str(data.get("title", "")),
-                        str(data.get("company", "")),
-                        data.get("location"),
-                    )
+                    key = _posting_key(data)
                     mtime = os.path.getmtime(file_path)
                     if key not in jobs or mtime >= jobs[key][0]:
                         jobs[key] = (mtime, arcname, text)
                     continue
                 entries[arcname] = text
+
+        if undecryptable is not None and not decrypted:
+            # Not one damaged file but the wrong key: a "successful" export
+            # without the user's artifacts would be mistaken for a backup.
+            raise undecryptable
 
         for _, arcname, text in jobs.values():
             entries[arcname] = text
@@ -255,17 +220,26 @@ class LocalStorage:
             "This archive contains READABLE personal data (CV, applications,",
             "notes, drafts). Store and share it carefully.",
             "",
-            "Contents:",
-        ] + [f"  {arcname}" for arcname in sorted(entries)]
+        ]
+        if skipped:
+            logger.warning("Export skipped %d unreadable artifact(s)", len(skipped))
+            manifest += [
+                f"INCOMPLETE: {len(skipped)} file(s) could not be read and are not",
+                "in this archive. They are unchanged in the storage folder:",
+                *(f"  {line}" for line in skipped),
+                "",
+            ]
+        manifest += ["Contents:", *(f"  {arcname}" for arcname in sorted(entries))]
 
-        with ZipFile(zip_filepath, "w") as zipf:
+        path = self._new_path("exports", name, ".zip")
+        with atomic_write(path) as target, ZipFile(target, "w") as zipf:
             zipf.writestr("README.txt", "\n".join(manifest) + "\n")
             for arcname in sorted(entries):
                 zipf.writestr(arcname, entries[arcname])
 
-        return zip_filepath
+        return str(path)
 
-    def list_email_drafts(self) -> List[str]:
+    def list_email_drafts(self) -> list[str]:
         """List all saved email drafts"""
         draft_dir = os.path.join(self.storage_dir, "email_drafts")
         return [f for f in os.listdir(draft_dir) if f.endswith(".json")]
@@ -280,6 +254,6 @@ class LocalStorage:
             or filepath.parent != directory
         ):
             raise ValueError("Expected a draft filename inside email_drafts.")
-        with open(filepath, "r", encoding="utf-8") as f:
+        with open(filepath, encoding="utf-8") as f:
             data = decrypt_payload(json.load(f))
         return EmailDraft(**data)

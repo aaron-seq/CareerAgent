@@ -7,7 +7,9 @@ import pytest
 import respx
 
 from core import facade
-from core.models import CVProfile, EmailDraft, Experience
+from core.db.repository import CompanyRepository, JobRepository
+from core.db.tables import Company
+from core.models import CVProfile, EmailDraft, Experience, JobPosting
 from core.outreach import ComplianceConfig, LIARecord
 
 
@@ -65,7 +67,7 @@ def test_ingest_score_and_top_jobs(temp_db):
     assert result.upserted == 2
 
     facade.refresh_matches(_cv())
-    jobs = facade.top_jobs()
+    jobs = facade.top_jobs(cv=_cv())
     assert jobs[0]["title"] == "Machine Learning Engineer"  # best match first
     assert jobs[0]["score"] >= jobs[-1]["score"]
     assert "python" in jobs[0]["matched"]
@@ -112,6 +114,15 @@ def test_pipeline_flow(temp_db):
 def test_advance_illegal_transition_returns_error(temp_db):
     # No such application.
     assert facade.advance_application(999, "applied")["ok"] is False
+    job_id = facade.persist_manual_job(JobPosting(title="Engineer", company="Acme"))
+    app_id = facade.add_to_pipeline(job_id)["application_id"]
+    assert facade.advance_application(app_id, "applied")["ok"]
+    # Errors reach the screen as they are, so they name stages, not enum text.
+    illegal = facade.advance_application(app_id, "offer")
+    assert illegal["ok"] is False
+    assert illegal["error"] == "It is at Applied, which cannot move to Offer."
+    unknown = facade.advance_application(app_id, "ghosted")
+    assert unknown == {"ok": False, "error": "Choose one of the listed stages."}
 
 
 def test_compliance_gate_and_opt_out(temp_db):
@@ -735,6 +746,92 @@ def test_blacklisted_company_disappears_from_discovery(temp_db):
     assert facade.blacklisted_companies() == []
 
 
+def _upsert_for(session, company: str):
+    return JobRepository(session).upsert(
+        JobPosting(title="Engineer", company=company), "fixture", "same-posting"
+    )
+
+
+def test_changed_employer_does_not_inherit_company_signals(temp_db):
+    with facade.get_session() as session:
+        companies = CompanyRepository(session)
+        alpha_id = companies.get_or_create("Alpha", sponsors_visa=True).id
+        assert _upsert_for(session, "Alpha").company_id is None
+        assert facade.link_companies(session) == 1
+    assert facade.top_jobs()[0]["sponsors_visa"] is True
+
+    with facade.get_session() as session:
+        _upsert_for(session, "Beta")
+    # Even before the next refresh relinks it, the job must not show Alpha's data.
+    (job,) = facade.top_jobs()
+    assert (job["company"], job["sponsors_visa"]) == ("Beta", None)
+    assert facade.top_jobs(sponsors_visa_only=True) == []
+
+    with facade.get_session() as session:
+        assert facade.link_companies(session) == 1
+        row = _upsert_for(session, "Beta")
+        linked = session.get(Company, row.company_id)
+        assert linked is not None and linked.name == "Beta"
+        alpha = session.get(Company, alpha_id)
+        assert alpha is not None and alpha.sponsors_visa is True  # not deleted
+
+
+def test_link_companies_repairs_stale_links_and_keeps_equivalent_names(temp_db):
+    with facade.get_session() as session:
+        row = _upsert_for(session, "Alpha Inc")
+        assert facade.link_companies(session) == 1
+        alpha_id = row.company_id
+        row = _upsert_for(session, "ALPHA, Inc.")  # same employer, new spelling
+        assert row.company_id == alpha_id
+        assert facade.link_companies(session) == 0
+
+        # What earlier versions left behind: a new name on the old link.
+        row.company_name = "Beta"
+        session.commit()
+        assert facade.link_companies(session) == 1
+        assert row.company_id != alpha_id
+        assert facade.link_companies(session) == 0
+
+        row.company_name = ""  # an unnamed employer has nobody's signals
+        facade.link_companies(session)
+        assert row.company_id is None
+
+
+def test_hiding_an_employer_in_another_script_hides_only_that_one(temp_db):
+    for company in ("トヨタ", "ソニー", "Acme"):
+        facade.persist_manual_job(JobPosting(title="Engineer", company=company))
+    facade.blacklist_company("トヨタ")
+    assert {job["company"] for job in facade.top_jobs()} == {"ソニー", "Acme"}
+    assert facade.blacklisted_companies() == ["トヨタ"]
+    facade.unblacklist_company("トヨタ")
+    assert len(facade.top_jobs()) == 3
+
+
+def test_links_to_the_row_other_scripts_shared_correct_themselves(temp_db):
+    ids = [
+        facade.persist_manual_job(JobPosting(title="Engineer", company=company))
+        for company in ("トヨタ", "ソニー")
+    ]
+    with facade.get_session() as session:
+        shared = Company(name="トヨタ", normalized_name="", sponsors_visa=True)
+        session.add(shared)
+        session.flush()
+        shared_id = shared.id
+        for job_id in ids:
+            JobRepository(session).get(job_id).company_id = shared_id
+
+    with facade.get_session() as session:
+        assert facade.link_companies(session) == 2
+        linked = [
+            session.get(Company, JobRepository(session).get(job_id).company_id)
+            for job_id in ids
+        ]
+        assert [company.name for company in linked] == ["トヨタ", "ソニー"]
+        assert [company.sponsors_visa for company in linked] == [None, None]
+        assert session.get(Company, shared_id) is not None  # nothing is deleted
+        assert facade.link_companies(session) == 0
+
+
 # --------------------------------------------------------------------------- #
 # Follow-up reminders + the autofill handoff
 #
@@ -802,7 +899,7 @@ def test_due_followups_is_empty_until_applied_and_due(temp_db):
     card = due[0]
     assert card["application_id"] == app_id
     assert card["overdue"] is True
-    assert card["days_until_follow_up"] < 0
+    assert card["days_until_follow_up"] == -1
     assert card["days_since_applied"] == 0
     # The posting URL is what makes the card actionable -- it is where the
     # autofill extension runs.
@@ -821,6 +918,35 @@ def test_snooze_followup_clears_it_from_the_due_list(temp_db):
     assert facade.due_followups() == []
 
     assert facade.snooze_followup(9999, days=1)["ok"] is False
+
+
+@respx.mock
+def test_snooze_moves_a_long_overdue_reminder_into_the_future(temp_db):
+    """Issue #69: the delay was added to the stale date, so it stayed overdue."""
+    app_id = _seed_application()
+    facade.advance_application(app_id, "applied")
+    _shift_follow_up(app_id, -17)
+    assert facade.due_followups()[0]["days_until_follow_up"] == -10
+
+    res = facade.snooze_followup(app_id, days=3)
+    assert res["ok"] is True
+    assert facade.due_followups() == []
+    card = facade.pipeline_board()["applied"][0]
+    assert card["next_follow_up"] == res["next_follow_up"]
+    assert card["days_until_follow_up"] == 3
+
+
+@respx.mock
+def test_snooze_reports_an_invalid_day_count_and_keeps_the_reminder(temp_db):
+    app_id = _seed_application()
+    facade.advance_application(app_id, "applied")
+    _shift_follow_up(app_id, -8)
+    before = facade.due_followups()[0]["next_follow_up"]
+    for days in (0, -1, 10_000):
+        res = facade.snooze_followup(app_id, days=days)
+        assert res["ok"] is False
+        assert "1 to 365" in res["error"]
+    assert facade.due_followups()[0]["next_follow_up"] == before
 
 
 @respx.mock
@@ -942,3 +1068,64 @@ def test_export_all_data_includes_pipeline_notes_and_cv(temp_db, tmp_path):
     assert apps[0]["company"] == "Stripe"
     assert cv["skills"] == _cv().skills
     assert "README.txt" in names
+
+
+def test_export_links_each_application_to_its_saved_cv(temp_db, tmp_path):
+    """Issue #71: with several saved CVs the ZIP lost which one was used."""
+    import json
+    from zipfile import ZipFile
+
+    from sqlmodel import select
+
+    from core.db import get_session
+    from core.db.tables import ApplicationRow, CVProfileRow
+    from core.storage import LocalStorage
+
+    backend = facade.persist_cv(CVProfile(name="Backend CV", skills=["Python"]))
+    data = facade.persist_cv(CVProfile(name="Data CV", skills=["SQL"]))
+    linked = {}
+    for title, cv_id in (("Backend", backend), ("Data", data), ("No CV", None)):
+        job_id = facade.persist_manual_job(JobPosting(title=title, company="Example"))
+        app_id = facade.add_to_pipeline(job_id, cv_id)["application_id"]
+        linked[app_id] = cv_id
+
+    with ZipFile(
+        facade.export_all_data(LocalStorage(str(tmp_path / "data")))
+    ) as archive:
+        names = set(archive.namelist())
+        apps = json.loads(archive.read("pipeline/applications.json"))
+        cvs = {
+            cv_id: json.loads(archive.read(f"cv_profiles/saved_cv_{cv_id}.json"))
+            for cv_id in (backend, data)
+        }
+    assert {a["application_id"]: a["cv_profile_id"] for a in apps} == linked
+    assert set(apps[0]) == {
+        "application_id",
+        "cv_profile_id",
+        "title",
+        "company",
+        "location",
+        "url",
+        "status",
+        "notes",
+        "applied_at",
+        "next_follow_up",
+        "created_at",
+        "updated_at",
+    }
+    assert cvs[backend]["name"] == "Backend CV" and cvs[data]["name"] == "Data CV"
+    assert "README.txt" in names
+
+    # Exporting reads the database; it does not change what is stored there.
+    with get_session() as session:
+        assert {
+            row.id: row.cv_profile_id for row in session.exec(select(ApplicationRow))
+        } == linked
+        assert session.get(CVProfileRow, backend).payload
+
+
+@pytest.mark.parametrize("address", ["", "   ", "hm@example", "not an address"])
+def test_an_opt_out_needs_a_usable_address(temp_db, address):
+    """A typo would be stored as a hash that never matches anyone."""
+    with pytest.raises(ValueError, match="valid email address"):
+        facade.record_opt_out(address)

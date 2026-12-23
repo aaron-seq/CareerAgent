@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from itertools import permutations
+
+import pytest
+
 from core.db.repository import JobRepository
 from core.matching import (
     DedupItem,
@@ -14,6 +18,7 @@ from core.matching import (
 )
 from core.matching.embeddings import tokenize
 from core.models import CVProfile, Experience, JobPosting, Project
+from core.normalize import compute_dedup_key
 
 # --------------------------------------------------------------------------- #
 # Embeddings
@@ -123,7 +128,7 @@ def test_score_fuzzy_keyword_match():
 def test_score_job_description_fallback_filters_stopwords_and_punctuation():
     # No tech_stack/requirements -- exactly the aggregator-ingestion case
     # (Greenhouse/Lever/Ashby/Adzuna/etc. never populate those fields), so
-    # _job_keywords falls back to tokenizing raw prose.
+    # the description is all there is to find skills in.
     cv = _ml_cv()
     job = JobPosting(
         title="Applied AI Architect",
@@ -198,9 +203,175 @@ def test_compute_duplicates_fuzzy_same_company():
     assert 3 not in mapping  # different company -> not a duplicate
 
 
+def _same_role(*locations: str | None) -> list[DedupItem]:
+    """One employer and title; every row shares a key, as a lossy key would."""
+    return [
+        DedupItem(n, "Software Engineer", "Acme", location, "software engineer|acme|x")
+        for n, location in enumerate(locations, start=1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("London", "Berlin"),
+        ("Remote - US", "Remote - UK"),
+        ("Remote", "Remote - US"),
+        ("Berlin", "Remote, Berlin"),
+        ("San Jose, CA", "San Jose, Costa Rica"),
+        ("Portland, OR", "Portland, ME"),
+        ("Kansas City, KS", "Kansas City, MO"),
+        ("Germany", "Berlin, Germany"),
+        ("東京", "大阪"),
+        # An unknown location is not evidence that two vacancies are one.
+        (None, "London"),
+        ("London", "  "),
+    ],
+)
+@pytest.mark.parametrize("same_key", [True, False])
+def test_different_or_unproven_locations_are_not_duplicates(first, second, same_key):
+    items = _same_role(first, second)
+    if not same_key:
+        items[1].dedup_key = "other"  # only the fuzzy title rule is left
+    assert compute_duplicates(items) == {}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("London", "london "),
+        ("San Francisco, CA", "San Francisco, California, United States"),
+        ("San Francisco", "San Francisco, CA, USA"),
+        ("New York, NY", "New York, New York"),
+        ("London, UK", "London, England, United Kingdom"),
+        ("Remote - US", "Remote (United States)"),
+        ("Remote, USA only", "U.S. Remote"),
+        ("Remote", "Anywhere"),
+        ("Work from home", "100% Remote"),
+        ("Remote in the UK", "Remote - United Kingdom"),
+        ("Zürich", "Zurich, Switzerland"),
+        ("東京", "東京"),
+        (None, ""),
+    ],
+)
+@pytest.mark.parametrize("same_key", [True, False])
+def test_same_place_from_two_sources_is_a_duplicate(first, second, same_key):
+    items = _same_role(first, second)
+    if not same_key:
+        items[1].dedup_key = "other"
+    assert compute_duplicates(items) == {2: 1}
+
+
+@pytest.mark.parametrize(
+    "locations",
+    [
+        ("London", None, "Berlin"),
+        ("San Jose, CA", "San Jose", "San Jose, Costa Rica"),
+        ("Remote - US", "Remote", "Remote - UK"),
+    ],
+)
+def test_a_vague_location_never_joins_two_different_places(locations):
+    for order in permutations(locations):
+        mapping = compute_duplicates(_same_role(*order))
+        kept = {n: mapping.get(n, n) for n in (1, 2, 3)}
+        first, last = (order.index(locations[i]) + 1 for i in (0, 2))
+        assert kept[first] != kept[last]
+
+
+def _posted(*jobs: tuple[str, str]) -> list[DedupItem]:
+    return [
+        DedupItem(n, title, company, "Remote", compute_dedup_key(title, company))
+        for n, (title, company) in enumerate(jobs, start=1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("C++ Developer", "C# Developer"),
+        ("C Developer", "C++ Developer"),
+        # Long enough that one sign is a small part of the whole title.
+        (
+            "Senior Embedded Software Engineer, C",
+            "Senior Embedded Software Engineer, C#",
+        ),
+        ("Senior Backend Engineer C++ Platform", "Senior Backend Engineer C# Platform"),
+        ("営業", "開発"),
+        # One character is another job here, however long the rest is.
+        ("東京本社シニアソフトウェア営業部長", "東京本社シニアソフトウェア営業課長"),
+        ("Engineer (営業)", "Engineer (開発)"),
+    ],
+)
+def test_other_languages_and_scripts_are_not_duplicates(first, second):
+    assert compute_duplicates(_posted((first, "Acme"), (second, "Acme"))) == {}
+    assert compute_duplicates(_posted((first, "Acme"), (first, "Acme"))) == {2: 1}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Software Engineer I", "Software Engineer II"),
+        ("Senior Software Engineer 2", "Senior Software Engineer 3"),
+        ("Senior Product Designer", "Senior Product Designer III"),
+        ("UX Designer", "UI Designer"),
+        ("Senior Java Software Engineer", "Senior JavaScript Software Engineer"),
+        ("Enterprise Account Executive, EMEA", "Enterprise Account Executive, APAC"),
+    ],
+)
+def test_one_different_word_is_another_vacancy(first, second):
+    assert compute_duplicates(_posted((first, "Acme"), (second, "Acme"))) == {}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Backend Software Engineer", "Software Engineer - Backend"),
+        ("Software Engineer", "Software Engineers"),
+        ("Machine Learning Engineer", "Machine Learnning Engineer"),
+    ],
+)
+def test_word_order_and_spelling_do_not_make_another_vacancy(first, second):
+    assert compute_duplicates(_posted((first, "Acme"), (second, "Acme"))) == {2: 1}
+
+
+def test_employers_in_another_script_are_not_one_employer():
+    jobs = _posted(
+        ("Engineer", "トヨタ"), ("Engineer", "ソニー"), ("Engineer", "ソニー")
+    )
+    assert compute_duplicates(jobs) == {3: 2}
+
+
 # --------------------------------------------------------------------------- #
 # DB-facing services
 # --------------------------------------------------------------------------- #
+
+
+def test_recompute_restores_vacancies_hidden_by_an_earlier_run(session):
+    jobs = JobRepository(session)
+    posted = {
+        city: jobs.upsert(
+            JobPosting(
+                title="Software Engineer",
+                company="Acme",
+                location=city,
+                url=f"https://example.com/{city}",
+            ),
+            "greenhouse",
+            city,
+        )
+        for city in ("London", "Berlin")
+    }
+    hidden = posted["Berlin"]
+    hidden.is_duplicate, hidden.canonical_job_id = True, posted["London"].id
+    session.commit()
+    identity = {city: (row.id, row.url) for city, row in posted.items()}
+
+    for _ in range(2):
+        assert DedupService(session).run() == 0
+        session.commit()
+        assert {row.location for row in jobs.list()} == {"London", "Berlin"}
+    assert hidden.canonical_job_id is None
+    assert {city: (row.id, row.url) for city, row in posted.items()} == identity
 
 
 def test_dedup_service_flags_rows(session):
@@ -221,7 +392,7 @@ def test_dedup_service_flags_rows(session):
     assert len(visible) == 2  # one collapsed
 
 
-def test_score_job_ignores_numbers_and_counts_cv_text_words_as_matched():
+def test_score_job_ignores_numbers_and_generic_title_words():
     cv = CVProfile(
         skills=["Python"],
         experiences=[
@@ -238,7 +409,8 @@ def test_score_job_ignores_numbers_and_counts_cv_text_words_as_matched():
     result = score_job(cv, job, embedder=HashingEmbedder())
     keywords = set(result.matched_keywords) | set(result.missing_keywords)
     assert not keywords & {"110k", "140k", "3+", "401k", "2024"}
-    assert {"data", "engineer", "python"} <= set(result.matched_keywords)
+    assert not keywords & {"data", "engineer", "start"}
+    assert result.matched_keywords == ["python"]
     assert result.missing_keywords == ["terraform"]
 
 
@@ -246,7 +418,7 @@ def test_skill_tokens_containing_digits_survive_number_filter():
     cv = CVProfile(skills=["Python"])
     job = JobPosting(title="SRE", company="X", tech_stack=["S3", "EC2", "K8s"])
     result = score_job(cv, job, embedder=HashingEmbedder())
-    assert {"s3", "ec2", "k8s"} <= set(result.missing_keywords)
+    assert result.missing_keywords == ["ec2", "kubernetes", "s3"]
 
 
 def test_scoring_service_persists_scores(session):

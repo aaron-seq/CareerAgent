@@ -283,6 +283,8 @@ test('secondary salary descriptions cannot hide conflicting units or numeric-onl
     { ariaLabel: 'Expected salary USD per hour', placeholder: 'EUR per hour' },
     { inputMode: 'numeric' },
     { inputMode: 'decimal' },
+    { description: 'Enter a monthly amount' },
+    { description: 'In EUR' },
   ]) {
     const field = { label: 'Expected salary', ...extra };
     assert.equal(answerFor(field, hourly), null, JSON.stringify(field));
@@ -294,4 +296,198 @@ test('secondary salary descriptions cannot hide conflicting units or numeric-onl
   ]) {
     assert.equal(answerFor({ label: 'Expected salary', ...extra }, hourly).value, 'USD 42.75 per hour');
   }
+});
+
+// --- Every visible cue has to agree before a question is answered (#65) ---
+
+const UK = {
+  location: 'London',
+  answers: {
+    work_authorization_country: 'United Kingdom',
+    work_authorized: true,
+    requires_sponsorship: false,
+    willing_to_relocate: true,
+    notice_period: '4 weeks',
+    start_date: '2027-02-01',
+    cover_note: 'I build reliable data systems.',
+    gender: 'Woman',
+    [CONSENT_KEY]: true,
+  },
+};
+
+function assertLeftBlank(field) {
+  const shown = JSON.stringify(field);
+  assert.equal(answerFor(field, UK), null, shown);
+  const decision = classifyField(field, UK);
+  assert.equal(decision.kind, 'question', shown);
+  assert.equal(decision.answer, null, shown);
+}
+
+test('label, ARIA, placeholder and surrounding text must agree on country and polarity', () => {
+  const label = 'Are you authorized to work in the UK?';
+  for (const cue of [
+    { ariaLabel: 'Are you authorized to work in the US?' },
+    { ariaLabel: 'Are you authorized to work in Atlantis?' },
+    { ariaLabel: 'Are you not authorized to work in the UK?' },
+    { ariaLabel: 'Do you need visa sponsorship in the UK?' },
+    { ariaLabelledBy: ['Are you authorized to work in the UK?', 'United States'] },
+    { placeholder: 'United States' },
+    { placeholder: 'without sponsorship' },
+    { description: 'Answer Yes if you are NOT authorized.' },
+    { description: 'This question is for US applicants.' },
+    { group: ['United States applicants'] },
+    { heading: 'Work authorization: Canada' },
+    { autocomplete: 'country-name' },
+    { type: 'email' },
+  ]) {
+    assertLeftBlank({ label, ...cue });
+  }
+  for (const cue of [
+    { ariaLabel: 'Are you authorized to work in the United Kingdom? (required)' },
+    { ariaLabel: 'Work authorization' },
+    { ariaLabelledBy: [label, 'This field is required'] },
+    { placeholder: 'Select an option' },
+    { description: 'We ask every UK applicant. Please contact us with questions.' },
+    { autocomplete: 'off' },
+  ]) {
+    assert.equal(answerFor({ label, ...cue }, UK).value, true, JSON.stringify(cue));
+  }
+  assertLeftBlank({
+    label: 'Do you need visa sponsorship in the UK?',
+    ariaLabel: 'Can you work in the UK without visa sponsorship?',
+  });
+  assertLeftBlank({ label: 'Are you willing to relocate?', ariaLabel: 'Are you unwilling to relocate?' });
+});
+
+test('a compound or unrelated availability question gets no partial answer', () => {
+  for (const label of [
+    'What is your notice period and earliest start date?',
+    'Notice period / start date',
+    'What is your current role and notice period?',
+    'Current salary, notice period',
+    'Notice period (in days)',
+    'Do you have a notice period?',
+    'Is your start date flexible?',
+    'Are you available to start immediately?',
+    'Start date and end date',
+    'Start date of your most recent role',
+    'Start date of current position',
+    'When did you start? (start date)',
+    'Dates you are not available to start',
+  ]) {
+    assertLeftBlank({ label });
+  }
+  assertLeftBlank({ label: 'Notice period', placeholder: 'and start date' });
+  assertLeftBlank({ label: 'Notice period', ariaLabel: 'Start date' });
+  assertLeftBlank({ label: 'Start date', heading: 'Employment history' });
+  assertLeftBlank({ label: 'Start date', group: ['Education 1'] });
+  assertLeftBlank({ label: 'Start date', heading: 'Current employer' });
+  assertLeftBlank({ label: 'Start date', name: 'employment[0][start_date]' });
+  assertLeftBlank({ label: 'Email', name: 'notice_period' });
+  assertLeftBlank({ label: 'Notice period', id: 'notice_period_days' });
+});
+
+test('single availability questions are still answered', () => {
+  for (const [label, value] of [
+    ['Notice period', '4 weeks'],
+    ['What is your current notice period? *', '4 weeks'],
+    ['How much notice do you need to give your current employer?', '4 weeks'],
+    ['Start date', '2027-02-01'],
+    ['When can you start?', '2027-02-01'],
+    ['If hired, when are you available to start?', '2027-02-01'],
+    ['Earliest possible start date (YYYY-MM-DD)', '2027-02-01'],
+    ["What's your notice period?", '4 weeks'],
+    ['Notice period (if applicable)', '4 weeks'],
+    ['If you are currently employed, what is your notice period?', '4 weeks'],
+    ['Notice period at current company', '4 weeks'],
+    ['When can you start? (approximate date)', '2027-02-01'],
+    ['Potential start date', '2027-02-01'],
+  ]) {
+    assert.equal(answerFor({ label }, UK)?.value, value, label);
+  }
+  assert.equal(answerFor({ name: 'notice_period' }, UK).value, '4 weeks');
+  assert.equal(answerFor({ label: 'Notice period', heading: 'Current employer' }, UK).value, '4 weeks');
+  assert.equal(
+    answerFor({ label: 'Earliest start date', heading: 'Employment' }, UK).value,
+    '2027-02-01'
+  );
+});
+
+test('the cover note answers only a question about wanting this job', () => {
+  for (const label of [
+    'Why do you want to leave your current job?',
+    'Why are you interested in relocating?',
+    'Why do you want to work here and what is your salary expectation?',
+    'Why are you interested in us? Why now?',
+    'Did you write your own cover letter?',
+    'Link to your cover letter',
+    'Why do you want to move to Berlin?',
+  ]) {
+    assertLeftBlank({ label });
+  }
+  for (const label of ['Why do you want to work here?', 'Cover Letter', 'Why are you interested in our company?']) {
+    assert.equal(answerFor({ label }, UK).value, UK.answers.cover_note, label);
+  }
+});
+
+test('demographic answers are not given for someone else or a second topic', () => {
+  assertLeftBlank({ label: 'Emergency contact gender' });
+  assertLeftBlank({ label: 'Gender and pronouns' });
+  const both = { answers: { ...UK.answers, pronouns: 'she/her' } };
+  assert.equal(answerFor({ label: 'Pronouns' }, both).value, 'she/her');
+  assert.equal(answerFor({ label: 'Gender and pronouns' }, both), null);
+  assertLeftBlank({ label: 'Favourite colour', name: 'gender' });
+  assert.equal(answerFor({ label: 'Gender identity', autocomplete: 'sex' }, UK).value, 'Woman');
+});
+
+test('two options with the wanted polarity are a different question', () => {
+  const options = ['Yes, with sponsorship', 'Yes, without sponsorship', 'No'];
+  assert.equal(matchOptionForBoolean(options, true), -1);
+  assert.equal(matchOptionForBoolean(options, false), 2);
+  assert.equal(matchOptionForBoolean(['Yes', 'No', 'No answer'], false), 1);
+  assert.equal(matchOptionForBoolean(['Yes', 'I do not wish to answer'], false), -1);
+  assert.equal(matchOptionForBoolean(['I am authorized', 'I am not sure'], false), -1);
+});
+
+// --- Placeholder or answer? The text decides, not value="" (#66) ---
+
+const { isPlaceholderOption } = require('../src/field_mapping.js');
+
+test('select prompts are placeholders whatever their value', () => {
+  for (const text of [
+    '', '   ', '--', '—', '...', '- - -',
+    'Select', 'Select...', '-- Select --', 'Please select', 'Please choose', 'Choose an option',
+    'Select one', 'Select an answer', 'Select your gender', 'Pick one', 'None selected', 'Yes / No',
+  ]) {
+    assert.equal(isPlaceholderOption({ text, value: '' }), true, text);
+    assert.equal(isPlaceholderOption({ text, value: '0' }), true, text);
+  }
+});
+
+test('a real choice stays a choice when its value is empty', () => {
+  for (const text of [
+    'No', 'Yes', 'Prefer not to say', 'None', 'N/A', 'Other', 'Female', '0',
+    'Choose not to disclose', 'No answer', 'Bitte wählen',
+  ]) {
+    assert.equal(isPlaceholderOption({ text, value: '', first: true }), false, text);
+  }
+  // Not even markup that looks like a placeholder outranks an explicit answer.
+  for (const text of ['No', 'Yes', 'Prefer not to say', 'Decline to self-identify']) {
+    assert.equal(
+      isPlaceholderOption({ text, value: '', first: true, disabled: true, hidden: true }),
+      false,
+      text
+    );
+  }
+});
+
+test('a foreign-language prompt is recognised by structure only', () => {
+  const text = 'Bitte wählen';
+  // A disabled option cannot be something the person picked.
+  assert.equal(isPlaceholderOption({ text, value: '', first: true, disabled: true }), true);
+  assert.equal(isPlaceholderOption({ text, value: '0', first: true, disabled: true, hidden: true }), true);
+  assert.equal(isPlaceholderOption({ text, value: '0', first: true, disabled: true }), false);
+  assert.equal(isPlaceholderOption({ text, value: '', first: false, disabled: true }), false);
+  // ...or because the first option only repeats the label.
+  assert.equal(isPlaceholderOption({ text: 'Geschlecht', value: '', first: true, question: 'Geschlecht *' }), true);
 });

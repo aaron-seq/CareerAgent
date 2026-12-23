@@ -26,8 +26,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
-from enum import Enum
-from typing import Any, List, Literal, Optional
+from enum import StrEnum
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .models import CVProfile
 
 
-class RemotePreference(str, Enum):
+class RemotePreference(StrEnum):
     REMOTE_ONLY = "remote_only"
     HYBRID = "hybrid"
     ONSITE = "onsite"
@@ -62,12 +62,12 @@ class WorkAuthorization(_AnswerModel):
     question is left for the human rather than answered on their behalf.
     """
 
-    country: Optional[str] = Field(default=None, max_length=100)
+    country: str | None = Field(default=None, max_length=100)
     #: "Are you legally authorized to work in {country}?"
-    authorized: Optional[bool] = None
+    authorized: bool | None = None
     #: "Will you now or in the future require sponsorship?"
-    requires_sponsorship: Optional[bool] = None
-    visa_status: Optional[str] = Field(default=None, max_length=5000)
+    requires_sponsorship: bool | None = None
+    visa_status: str | None = Field(default=None, max_length=5000)
 
     def is_complete(self) -> bool:
         return (
@@ -78,8 +78,8 @@ class WorkAuthorization(_AnswerModel):
 
 
 class Compensation(_AnswerModel):
-    minimum: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
-    target: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    minimum: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    target: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
     period: Literal["year", "month", "day", "hour"] = "year"
 
@@ -117,23 +117,23 @@ class Compensation(_AnswerModel):
 
 
 class Availability(_AnswerModel):
-    notice_period_weeks: Optional[int] = Field(default=None, ge=0, le=104)
-    earliest_start_date: Optional[str] = Field(default=None, max_length=5000)
-    open_to_contract: Optional[bool] = None
+    notice_period_weeks: int | None = Field(default=None, ge=0, le=104)
+    earliest_start_date: str | None = Field(default=None, max_length=5000)
+    open_to_contract: bool | None = None
 
     def is_complete(self) -> bool:
         return self.notice_period_weeks is not None or bool(self.earliest_start_date)
 
 
 class JobPreferences(_AnswerModel):
-    desired_titles: List[str] = Field(default_factory=list)
-    remote_preference: Optional[RemotePreference] = None
-    locations: List[str] = Field(default_factory=list)
-    open_to_relocation: Optional[bool] = None
+    desired_titles: list[str] = Field(default_factory=list)
+    remote_preference: RemotePreference | None = None
+    locations: list[str] = Field(default_factory=list)
+    open_to_relocation: bool | None = None
 
     @field_validator("desired_titles", "locations")
     @classmethod
-    def nonempty_entries(cls, values: List[str]) -> List[str]:
+    def nonempty_entries(cls, values: list[str]) -> list[str]:
         return list(dict.fromkeys(value for value in values if value))
 
     def is_complete(self) -> bool:
@@ -147,11 +147,11 @@ class Demographics(_AnswerModel):
     when the candidate typed them in and set ``share_on_applications``.
     """
 
-    pronouns: Optional[str] = Field(default=None, max_length=5000)
-    gender: Optional[str] = Field(default=None, max_length=5000)
-    ethnicity: Optional[str] = Field(default=None, max_length=5000)
-    veteran_status: Optional[str] = Field(default=None, max_length=5000)
-    disability_status: Optional[str] = Field(default=None, max_length=5000)
+    pronouns: str | None = Field(default=None, max_length=5000)
+    gender: str | None = Field(default=None, max_length=5000)
+    ethnicity: str | None = Field(default=None, max_length=5000)
+    veteran_status: str | None = Field(default=None, max_length=5000)
+    disability_status: str | None = Field(default=None, max_length=5000)
     #: Explicit consent to put these answers on application forms.
     share_on_applications: bool = False
 
@@ -160,15 +160,15 @@ class CandidateProfile(_AnswerModel):
     """Application answers that accompany one saved CV."""
 
     #: City/region for the "Location" field. Not in CVProfile, never guessed.
-    location: Optional[str] = None
-    websites: List[str] = Field(default_factory=list)
+    location: str | None = None
+    websites: list[str] = Field(default_factory=list)
     work_authorization: WorkAuthorization = Field(default_factory=WorkAuthorization)
     compensation: Compensation = Field(default_factory=Compensation)
     availability: Availability = Field(default_factory=Availability)
     preferences: JobPreferences = Field(default_factory=JobPreferences)
     demographics: Demographics = Field(default_factory=Demographics)
     #: Candidate-written text reused for "Why do you want to work here?".
-    default_cover_note: Optional[str] = Field(default=None, max_length=5000)
+    default_cover_note: str | None = Field(default=None, max_length=5000)
 
     @field_validator("websites", mode="before")
     @classmethod
@@ -177,7 +177,7 @@ class CandidateProfile(_AnswerModel):
 
     @field_validator("websites")
     @classmethod
-    def valid_websites(cls, values: List[str]) -> List[str]:
+    def valid_websites(cls, values: list[str]) -> list[str]:
         websites = list(dict.fromkeys(value for value in values if value))
         for value in websites:
             try:
@@ -192,7 +192,7 @@ class CandidateProfile(_AnswerModel):
                         ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value
                     )
                 )
-                parsed.port
+                _ = parsed.port
             except ValueError:
                 valid = False
             if not valid:
@@ -220,10 +220,10 @@ class ChecklistItem:
 @dataclass
 class Completeness:
     percent: int
-    items: List[ChecklistItem] = field(default_factory=list)
+    items: list[ChecklistItem] = field(default_factory=list)
 
     @property
-    def missing(self) -> List[ChecklistItem]:
+    def missing(self) -> list[ChecklistItem]:
         """Incomplete items, most valuable first (stable for equal weights)."""
         return sorted((i for i in self.items if not i.done), key=lambda i: -i.weight)
 
@@ -238,7 +238,7 @@ class Completeness:
 
 
 def compute_completeness(
-    cv: CVProfile, candidate: Optional[CandidateProfile] = None
+    cv: CVProfile, candidate: CandidateProfile | None = None
 ) -> Completeness:
     """Score a CV + application answers and explain what each gap costs.
 

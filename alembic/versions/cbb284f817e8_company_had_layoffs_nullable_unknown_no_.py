@@ -5,16 +5,16 @@ Revises: be8b1a8784fd
 Create Date: 2026-07-25 06:04:22.645218
 """
 
-from typing import Sequence, Union
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 
 from alembic import op
 
 revision: str = "cbb284f817e8"
-down_revision: Union[str, None] = "be8b1a8784fd"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "be8b1a8784fd"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:

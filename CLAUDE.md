@@ -4,7 +4,7 @@ Guidance for agents and contributors. CareerAgent is a local-first career
 workspace with optional AI assistance and human-reviewed applications.
 Read [current status](PROGRESS.md), [roadmap](ROADMAP.md),
 [architecture](ARCHITECTURE.md) and [contributing](CONTRIBUTING.md) as needed.
-[Research](docs/RESEARCH.md) is historical evidence, not a current specification.
+[Job sources](docs/JOB_SOURCES.md) records provider terms and unsupported sites.
 
 ## Coding and validation
 
@@ -37,7 +37,7 @@ Read [current status](PROGRESS.md), [roadmap](ROADMAP.md),
   environment; `.env.example` defines supported settings.
 - Preserve encryption of resume/contact/draft payloads and private key/token
   storage. Do not imply all metadata is encrypted; see the
-  [security audit](docs/SECURITY_AUDIT.md).
+  [security policy](SECURITY.md).
 - Keep PII-heavy inference local by default. Cloud use requires the user's
   explicit per-session choice with the data trade-off surfaced at that point
   ([ADR 0005](docs/adr/0005-cloud-llm-provider-for-pii-work.md)). Prefer non-PII

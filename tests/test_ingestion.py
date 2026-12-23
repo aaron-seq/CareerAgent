@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 import httpx
 import respx
 
@@ -376,6 +378,19 @@ def test_ingestion_service_isolates_source_errors(session):
     assert JobRepository(session).count() == 0
 
 
+@respx.mock
+def test_source_errors_never_repeat_the_request_url(session):
+    """Adzuna takes its API key in the query; the error is shown on screen."""
+    respx.get(url__startswith="https://api.adzuna.com/").mock(
+        return_value=httpx.Response(401)
+    )
+    source = AdzunaSource("synthetic-id", "synthetic-key")
+    with httpx.Client() as client:
+        result = IngestionService(session).ingest(source, client=client, what="python")
+
+    assert result.errors == ["adzuna: HTTP 401 from api.adzuna.com"]
+
+
 def test_parse_date_always_returns_aware_utc():
     """Board date strings come with and without offsets; both normalise to
     aware UTC so downstream comparisons can never mix naive and aware."""
@@ -384,9 +399,9 @@ def test_parse_date_always_returns_aware_utc():
     from core.ingestion.base import parse_date
 
     naive = parse_date("2026-08-01T09:00:00")
-    assert naive == datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc)
+    assert naive == datetime(2026, 8, 1, 9, 0, tzinfo=UTC)
     offset = parse_date("2026-08-01T00:00:00+05:30")
-    assert offset == datetime(2026, 7, 31, 18, 30, tzinfo=timezone.utc)
+    assert offset == datetime(2026, 7, 31, 18, 30, tzinfo=UTC)
     assert offset is not None and offset.utcoffset() == timedelta(0)
     assert parse_date("not a date") is None
     assert parse_date(None) is None

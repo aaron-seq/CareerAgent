@@ -6,16 +6,18 @@ Supports both PDF and plain text input
 import logging
 import tempfile
 from pathlib import Path
-from typing import List, Optional
 
 import pdfplumber
 from pypdf import PdfReader
 
-from .llm import LocalLLMClient
+from .llm import LLMError, LocalLLMClient
 from .models import CVProfile
 from .prompts import CV_PARSE_PROMPT
 
 logger = logging.getLogger(__name__)
+
+# Approx. 3000 tokens: keeps a request inside small context windows and quotas.
+MAX_CV_CHARS = 12_000
 
 
 class CVParser:
@@ -23,6 +25,8 @@ class CVParser:
 
     def __init__(self, llm_client: LocalLLMClient):
         self.llm = llm_client
+        #: Characters at the end of the last CV that the model never saw.
+        self.omitted_chars = 0
 
     def parse_pdf(self, pdf_path: str) -> CVProfile:
         """Parse CV from PDF file"""
@@ -31,36 +35,47 @@ class CVParser:
 
     def parse_pdf_bytes(self, content: bytes) -> CVProfile:
         """Parse an upload using a private temporary file, always cleaning it."""
-        with tempfile.NamedTemporaryFile(
+        file = tempfile.NamedTemporaryFile(
             prefix="careeragent-cv-", suffix=".pdf", delete=False
-        ) as file:
-            temporary = Path(file.name)
-            file.write(content)
+        )
+        temporary = Path(file.name)
         try:
+            with file:
+                file.write(content)
             return self.parse_pdf(str(temporary))
         finally:
             temporary.unlink(missing_ok=True)
 
-    def parse_text(self, cv_text: str, links: Optional[List[str]] = None) -> CVProfile:
+    def parse_text(self, cv_text: str, links: list[str] | None = None) -> CVProfile:
         """Parse CV from plain text using LLM.
 
         ``links`` carries URLs recovered from the PDF's annotation layer. They
         are appended *after* truncation so a long CV can never push the
-        contact links out of the prompt.
+        contact links out of the prompt. ``omitted_chars`` tells the caller how
+        much was cut, so a partly read CV is not presented as complete. The
+        profile keeps the whole text, which later checks search for evidence.
         """
         if not cv_text or len(cv_text.strip()) < 50:
             raise ValueError("CV text is too short or empty")
 
-        # Truncate text to avoid token limits and reduce latency (approx 3000 tokens)
-        if len(cv_text) > 12000:
-            cv_text = cv_text[:12000]
+        whole_text = cv_text
+        self.omitted_chars = max(0, len(cv_text) - MAX_CV_CHARS)
+        if self.omitted_chars:
+            logger.warning(
+                "CV text of %d chars exceeds the limit; the last %d were not parsed",
+                len(cv_text),
+                self.omitted_chars,
+            )
+            cv_text = cv_text[:MAX_CV_CHARS]
 
         if links:
             listed = "\n".join(f"- {url}" for url in links)
-            cv_text += (
+            appendix = (
                 "\n\nDOCUMENT LINKS (real URLs behind the hyperlink labels above; "
                 "the visible text shows only labels such as 'Github'):\n" + listed
             )
+            cv_text += appendix
+            whole_text += appendix
 
         # Use LLM to extract structured data
         prompt = CV_PARSE_PROMPT.format(cv_text=cv_text)
@@ -70,7 +85,7 @@ class CVParser:
             logger.debug("Sending %d chars of CV text to the LLM", len(cv_text))
             cv_data = self.llm.generate_json(prompt, temperature=0.2)
             logger.debug("LLM response received and parsed")
-            cv_data["raw_text"] = cv_text
+            cv_data["raw_text"] = whole_text
 
             # Validate with Pydantic
             profile = CVProfile(**cv_data)
@@ -87,6 +102,8 @@ class CVParser:
                 raise ValueError("The model returned no candidate profile fields.")
             return profile
 
+        except LLMError as e:
+            raise ValueError(f"CV parsing failed: {e}") from e
         except Exception as e:
             raise ValueError(
                 "CV parsing failed. Check the selected model and connection, then retry."
@@ -107,8 +124,10 @@ class CVParser:
             if text.strip():
                 return text.strip()
         except Exception as e:
+            # No exc_info here or below: PDF errors quote the file's content.
             logger.warning(
-                "pdfplumber extraction failed; falling back to PyPDF2", exc_info=e
+                "pdfplumber extraction failed; falling back to pypdf (%s)",
+                type(e).__name__,
             )
 
         # Fallback to pypdf (the maintained successor to PyPDF2)
@@ -123,13 +142,13 @@ class CVParser:
             if text.strip():
                 return text.strip()
         except Exception as e:
-            logger.warning("pypdf extraction failed", exc_info=e)
+            logger.warning("pypdf extraction failed (%s)", type(e).__name__)
 
         raise ValueError(
             "Could not extract text from PDF. File may be scanned image or corrupted."
         )
 
-    def _extract_hyperlinks_from_pdf(self, pdf_path: str) -> List[str]:
+    def _extract_hyperlinks_from_pdf(self, pdf_path: str) -> list[str]:
         """Recover URLs from the PDF's link-annotation layer.
 
         A CV usually renders contact links as anchor text -- the visible word
@@ -139,7 +158,7 @@ class CVParser:
         inventing one from the candidate's name. Fabricated credentials are a
         hard no (CLAUDE.md guardrail 4), so the real URLs must reach the model.
         """
-        urls: List[str] = []
+        urls: list[str] = []
         try:
             with pdfplumber.open(pdf_path) as pdf:
                 for page in pdf.pages:
@@ -149,40 +168,8 @@ class CVParser:
                             urls.append(uri)
         except Exception as e:  # non-fatal: parsing still works without links
             logger.warning(
-                "PDF hyperlink extraction failed; continuing without links",
-                exc_info=e,
+                "PDF hyperlink extraction failed; continuing without links (%s)",
+                type(e).__name__,
             )
 
         return urls
-
-    def extract_links(self, cv_profile: CVProfile) -> list:
-        """Extract all URLs from CV profile"""
-        links = []
-
-        if cv_profile.github:
-            links.append(cv_profile.github)
-        if cv_profile.linkedin:
-            links.append(cv_profile.linkedin)
-        if cv_profile.portfolio:
-            links.append(cv_profile.portfolio)
-
-        for project in cv_profile.projects:
-            if project.link:
-                links.append(project.link)
-            if project.github:
-                links.append(project.github)
-
-        return links
-
-    def extract_metrics(self, cv_profile: CVProfile) -> list:
-        """Extract all quantifiable metrics from CV"""
-        metrics = []
-
-        for exp in cv_profile.experiences:
-            metrics.extend(exp.metrics)
-
-        for project in cv_profile.projects:
-            if project.impact:
-                metrics.append(project.impact)
-
-        return metrics
