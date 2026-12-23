@@ -64,6 +64,22 @@ def test_existing_environment_for_another_python_is_kept(monkeypatch, tmp_path, 
     assert python.exists()
 
 
+def test_a_half_made_environment_does_not_block_the_next_try(monkeypatch, tmp_path):
+    """Ubuntu without python3-venv stops here; .venv then had Python but no pip."""
+
+    def create(env_dir, **options):
+        (env_dir / "bin").mkdir(parents=True)
+        (env_dir / "bin" / "python").touch()
+        raise SystemExit(1)
+
+    monkeypatch.setattr(setup, "ROOT", tmp_path)
+    monkeypatch.setattr(setup.venv, "create", create)
+
+    with pytest.raises(SystemExit):
+        setup.main([])
+    assert not (tmp_path / ".venv").exists()
+
+
 def test_failed_install_is_reported(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(setup, "ROOT", tmp_path)
     monkeypatch.setattr(setup.venv, "create", lambda *a, **k: None)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import platform
+import shutil
 import subprocess
 import sys
 import venv
@@ -68,7 +69,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     else:
         print("Creating .venv", flush=True)
-        venv.create(env_dir, with_pip=True)
+        existed = env_dir.exists()
+        try:
+            venv.create(env_dir, with_pip=True)
+        except BaseException:  # Ubuntu's venv exits when python3-venv is missing
+            if not existed:  # kept, it would pass for a working one next time
+                shutil.rmtree(env_dir, ignore_errors=True)
+            raise
 
     install = install_args(version, platform.system(), platform.machine(), args.runtime)
     print(f"Installing from {install[-1]}", flush=True)

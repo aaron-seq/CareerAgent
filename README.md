@@ -243,6 +243,7 @@ does none of these.
 | Problem | What to do |
 | --- | --- |
 | `CareerAgent needs Python 3.11.5 or newer` | Run setup with a supported version, for example `python3.12 -m scripts.setup --runtime`. |
+| `ensurepip is not available` (Ubuntu or Debian) | Run the `apt install` command from the message with `sudo` in front, then run setup again. |
 | `.venv uses Python …` | The folder belongs to another Python version. Rename or remove `.venv`, then run setup again. |
 | Another program uses port 8501 | Open the address shown in the terminal; the app takes the next free port. |
 | **Connect AI** says the model is unavailable | Start Ollama and run `ollama pull llama3.1:8b`, or choose a model you already have. |
