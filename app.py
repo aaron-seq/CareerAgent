@@ -3482,13 +3482,13 @@ def page_pipeline():
 
 
 def _application_name(status: str, card: dict) -> str:
-    facts = ", ".join(filter(None, [card["location"], status]))
+    facts = ", ".join(filter(None, [card.get("location"), status]))
     return f"{card['title']} — {card['company']} ({facts}) · #{card['application_id']}"
 
 
 def _company_and_place(card: dict) -> str:
     """One title can be open in two cities at one company."""
-    place = f" · {plain(card['location'])}" if card["location"] else ""
+    place = f" · {plain(card['location'])}" if card.get("location") else ""
     return f"_{plain(card['company'])}_{place}"
 
 
