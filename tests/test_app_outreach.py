@@ -95,6 +95,52 @@ def _click(at, label):
     assert not at.exception
 
 
+def _opt_out(at, address):
+    next(f for f in at.text_input if f.label == "Address that opted out").set_value(
+        address
+    )
+    _click(at, "Record opt-out")
+
+
+def test_a_recorded_opt_out_blocks_drafts_to_that_person(
+    temp_db, tmp_path, monkeypatch
+):
+    """CLAUDE.md guardrail 5: until now no screen could record one."""
+    at, gmail = _draft_studio(tmp_path, monkeypatch)
+    _opt_out(at, "  HM@Example.test ")
+    [success] = [item.value for item in at.success]
+    assert "HM@Example.test" in success and "blocked" in success
+    field = next(f for f in at.text_input if f.label == "Address that opted out")
+    assert field.value == ""
+
+    for action in ("Run compliance check", "Create Gmail Draft"):
+        _click(at, action)
+        [error] = [item.value for item in at.error]
+        assert "opted out" in error
+    gmail.create_draft.assert_not_called()
+
+
+def test_a_mistyped_opt_out_is_kept_for_correction(temp_db, tmp_path, monkeypatch):
+    at, _ = _draft_studio(tmp_path, monkeypatch)
+    for address in ("", "hm@example"):
+        _opt_out(at, address)
+        assert any("valid email address" in item.value for item in at.error)
+        assert not at.success
+        field = next(f for f in at.text_input if f.label == "Address that opted out")
+        assert field.value == address
+
+
+def test_an_opt_out_that_was_not_stored_is_not_confirmed(
+    temp_db, tmp_path, monkeypatch
+):
+    at, _ = _draft_studio(tmp_path, monkeypatch)
+    monkeypatch.setattr(facade, "record_opt_out", Mock(side_effect=OSError("raw")))
+    _opt_out(at, "hm@example.test")
+    [error] = [item.value for item in at.error]
+    assert "not recorded" in error and "raw" not in error
+    assert not at.success
+
+
 def test_a_failed_local_copy_is_not_reported_as_a_gmail_failure(
     temp_db, tmp_path, monkeypatch
 ):

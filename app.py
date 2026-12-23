@@ -357,6 +357,25 @@ def _save_draft_locally(draft: EmailDraft) -> bool:
     return True
 
 
+def _record_opt_out() -> None:
+    address = st.session_state.opt_out_email.strip()
+    try:
+        facade.record_opt_out(address)
+    except ValueError as exc:
+        _flash(str(exc), "error", "opt_out")
+    except Exception as exc:
+        _log_failure("Recording an opt-out", exc)
+        _flash(
+            "The opt-out was not recorded. Check database access, then try again. "
+            "Do not contact this person in the meantime.",
+            "error",
+            "opt_out",
+        )
+    else:
+        st.session_state.opt_out_email = ""
+        _flash(f"Recorded. Gmail drafts to {address} are now blocked.", slot="opt_out")
+
+
 def _gmail_problem(exc: Exception, config: ComplianceConfig) -> str:
     blocked = "Outreach blocked: "
     if str(exc).startswith(blocked):
@@ -2666,6 +2685,19 @@ def page_draft_studio():
                     "(GDPR) asks you to record why contacting this person is "
                     "reasonable.",
                 )
+                st.markdown("**Someone asked you to stop?**")
+                st.caption(
+                    "Record their address and this app will not create Gmail drafts "
+                    "to it again. Only a protected fingerprint of the address is "
+                    "kept, and it cannot be removed here."
+                )
+                st.text_input(
+                    "Address that opted out",
+                    key="opt_out_email",
+                    placeholder="name@company.com",
+                )
+                st.button("Record opt-out", on_click=_record_opt_out)
+                _render_flash("opt_out")
 
             cfg = ComplianceConfig(
                 sender_name=sender_name,
@@ -2677,7 +2709,8 @@ def page_draft_studio():
                 campaign="outreach",
                 purpose=lia_purpose,
                 necessity="Direct role-specific contact.",
-                balancing="Business address + opt-out honored.",
+                balancing="Names the sender and a postal address, and offers an "
+                "opt-out. Recorded opt-outs block later drafts.",
             )
             gate_draft = EmailDraft.model_validate(
                 {

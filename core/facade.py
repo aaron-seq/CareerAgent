@@ -81,7 +81,13 @@ from .normalize import (
     normalize_company_name,
     utc_now,
 )
-from .outreach import ComplianceConfig, LIARecord, OutreachService, SendDecision
+from .outreach import (
+    ComplianceConfig,
+    LIARecord,
+    OutreachService,
+    SendDecision,
+    verify_email,
+)
 from .presentation import application_details_problem
 from .resume import generate_cover_letter as _generate_cover_letter
 from .resume import lint as ats_lint
@@ -1139,6 +1145,13 @@ def create_gmail_draft(
 
 
 def record_opt_out(email: str) -> None:
+    """Block all later outreach to an address. Raises ``ValueError`` for a typo.
+
+    Only a keyed hash is stored, so a mistyped address could never be noticed.
+    """
+    email = email.strip()
+    if not verify_email(email, resolver=lambda _: None, require_mx=False).syntax_ok:
+        raise ValueError("Enter a valid email address, such as name@company.com.")
     with get_session() as session:
         OutreachService(
             session,

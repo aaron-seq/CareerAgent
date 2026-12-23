@@ -1087,3 +1087,10 @@ def test_export_links_each_application_to_its_saved_cv(temp_db, tmp_path):
             row.id: row.cv_profile_id for row in session.exec(select(ApplicationRow))
         } == linked
         assert session.get(CVProfileRow, backend).payload
+
+
+@pytest.mark.parametrize("address", ["", "   ", "hm@example", "not an address"])
+def test_an_opt_out_needs_a_usable_address(temp_db, address):
+    """A typo would be stored as a hash that never matches anyone."""
+    with pytest.raises(ValueError, match="valid email address"):
+        facade.record_opt_out(address)
