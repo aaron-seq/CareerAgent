@@ -1,0 +1,425 @@
+"""First-use findings (issue #77) through real Streamlit reruns, no AI or network."""
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from core import facade
+from core.models import ContactCandidate, CVProfile, EmailDraft, JobPosting
+from core.storage import LocalStorage
+
+APP = str(Path(__file__).resolve().parents[1] / "app.py")
+JOB = JobPosting(title="Engineer", company="Alpha")
+
+
+def _app(tmp_path, page="onboarding", **state):
+    app = AppTest.from_file(APP, default_timeout=30)
+    for key, value in {
+        "page": page,
+        "storage": LocalStorage(str(tmp_path / "storage")),
+        **state,
+    }.items():
+        app.session_state[key] = value
+    app.run()
+    assert not app.exception
+    return app
+
+
+def _find(app, kind, label):
+    return next(item for item in getattr(app, kind) if item.label == label)
+
+
+def _click(app, label):
+    _find(app, "button", label).click().run()
+    assert not app.exception
+
+
+def _go(app, page):
+    app.button(key=f"nav_{page}").click().run()
+    assert not app.exception
+
+
+def _messages(app):
+    kinds = ("success", "info", "warning", "error", "caption")
+    return [item.value for kind in kinds for item in getattr(app, kind)]
+
+
+def _says(app, text):
+    return any(text in message for message in _messages(app))
+
+
+# -- Restored-session notice ------------------------------------------------ #
+
+
+def _saved_session(tmp_path, names):
+    for name in names:
+        cv_id = facade.persist_cv(CVProfile(name=name, skills=["Python"]))
+    storage = LocalStorage(str(tmp_path / "storage"))
+    facade.save_workspace(storage, {"cv_id": cv_id, "page": "pipeline"})
+    app = AppTest.from_file(APP, default_timeout=30)
+    app.session_state["storage"] = storage
+    app.run()
+    assert not app.exception
+    return app
+
+
+def test_restored_cv_warning_is_shown_once(temp_db, tmp_path):
+    app = _saved_session(tmp_path, ["Older CV", "Active CV"])
+    assert _says(app, "Your saved CV is restored")
+    _go(app, "discovery")
+    assert not _says(app, "Your saved CV is restored")
+
+
+def test_restored_cv_warning_needs_another_cv_to_be_true(temp_db, tmp_path):
+    app = _saved_session(tmp_path, ["Only CV"])
+    assert app.session_state["cv_profile"].name == "Only CV"
+    assert not _says(app, "Your saved CV is restored")
+
+
+# -- Application details ---------------------------------------------------- #
+
+
+def _details(tmp_path, answers=None):
+    profile = CVProfile(name="Synthetic", skills=["Python"])
+    cv_id = facade.persist_cv(profile)
+    if answers:
+        assert facade.save_candidate_profile(cv_id, answers)["ok"]
+    return _app(tmp_path, cv_id=cv_id, cv_profile=profile)
+
+
+def test_a_wrong_notice_period_is_explained_by_its_label(temp_db, tmp_path):
+    app = _details(tmp_path)
+    _find(app, "text_input", "Notice period in weeks (optional)").set_value("abc")
+    _click(app, "Save application details")
+    [error] = [item.value for item in app.error if "otice" in item.value]
+    assert error.startswith("Notice period in weeks: enter a whole number")
+    assert "notice_period_weeks" not in error and "Input should" not in error
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"), [(130000, "130000"), (42.75, "42.75"), (0, "0")]
+)
+def test_saved_pay_reads_back_as_typed(temp_db, tmp_path, stored, shown):
+    app = _details(tmp_path, {"compensation": {"target": stored}})
+    field = _find(app, "text_input", "Expected pay to share on applications (optional)")
+    assert field.value == shown
+
+
+def test_name_and_email_are_not_cut_off_in_tiles(temp_db, tmp_path):
+    profile = CVProfile(
+        name="Synthetic Candidate With A Long Name",
+        email="a.rather.long.address@mail.example.com",
+        skills=["Python"],
+    )
+    app = _app(tmp_path, cv_profile=profile)
+    assert not {"Name", "Email"} & {metric.label for metric in app.metric}
+    shown = " ".join(item.value for item in app.text)
+    assert profile.name in shown and profile.email in shown
+
+
+# -- Wording ---------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("page", ["contacts", "draft"])
+def test_ai_notes_name_the_real_control(temp_db, tmp_path, page):
+    app = _app(tmp_path, page, cv_profile=CVProfile(name="S"), selected_jobs=[JOB])
+    assert not _says(app, "Connect a model in the sidebar")
+    assert any("AI settings" in i.value and "Connect AI" in i.value for i in app.info)
+
+
+def test_pipeline_has_no_developer_pointers(temp_db, tmp_path):
+    app = _app(tmp_path, "pipeline")
+    assert not _says(app, "README.md")
+    assert not _says(app, "sentence-transformers")
+    assert not _says(app, "embedder")
+
+
+def test_board_buttons_say_what_they_do(temp_db, tmp_path):
+    job_id = facade.persist_manual_job(JOB)
+    app_id = facade.add_to_pipeline(job_id)["application_id"]
+    app = _app(tmp_path, "pipeline")
+    assert app.button(key=f"adv_{app_id}").label == "Move to Applied"
+
+
+def test_interview_prep_does_not_claim_to_use_an_empty_description(temp_db, tmp_path):
+    app = _app(tmp_path, "draft", cv_profile=CVProfile(name="S"), selected_jobs=[JOB])
+    assert _says(app, "general questions")
+    assert not _says(app, "derived from this job description")
+    detailed = JOB.model_copy(update={"tech_stack": ["Python"]})
+    app = _app(
+        tmp_path, "draft", cv_profile=CVProfile(name="S"), selected_jobs=[detailed]
+    )
+    assert _says(app, "derived from this job description")
+
+
+def test_disabled_primary_buttons_do_not_look_active():
+    """The rule must follow the primary ones: equal specificity, last one wins."""
+    css = (Path(APP).parent / "assets" / "style.css").read_text(encoding="utf-8")
+    disabled = css.index(".stButton > button:disabled")
+    assert disabled > css.rindex('.stButton > button[kind="primary"]:hover')
+    rule = css[disabled : css.index("}", disabled)]
+    assert "background: var(--panel)" in rule and "color: var(--muted)" in rule
+
+
+# -- Writing without AI ----------------------------------------------------- #
+
+
+def test_an_email_can_be_written_checked_and_saved_without_ai(temp_db, tmp_path):
+    app = _app(tmp_path, "draft", cv_profile=CVProfile(name="S"), selected_jobs=[JOB])
+    assert _find(app, "button", "Generate Email").disabled
+    _click(app, "Write it myself")
+    draft = app.session_state["current_draft"]
+    assert (draft.company, draft.job_title, draft.body) == ("Alpha", "Engineer", "")
+    headings = {heading.value for heading in app.subheader}
+    assert {"Quality Checklist", "Compliance check"} <= headings
+    _find(app, "text_area", "Body").set_value("Hello Alpha")
+    _click(app, "Save Local")
+    storage = app.session_state["storage"]
+    [filename] = storage.list_email_drafts()
+    assert storage.load_email_draft(filename).body == "Hello Alpha"
+    assert not any(b.label == "Write it myself" for b in app.button)
+
+
+# -- Job boards ------------------------------------------------------------- #
+
+
+def test_the_default_job_board_needs_no_key_and_has_a_readable_name(temp_db, tmp_path):
+    app = _app(tmp_path, "discovery")
+    app.radio(key="discovery_mode").set_value("Job boards (API)").run()
+    box = _find(app, "selectbox", "Provider")
+    assert box.value == "remotive"
+    assert box.options[0] == "Remotive"
+    assert box.options[-1] == "Adzuna (needs a free API key)"
+    assert not _find(app, "text_input", "Keywords (optional)").disabled
+
+
+# -- Typed text and navigation ---------------------------------------------- #
+
+
+def test_discovery_choices_and_pasted_text_survive_navigation(temp_db, tmp_path):
+    app = _app(tmp_path, "discovery")
+    app.radio(key="discovery_mode").set_value("Paste Job Description").run()
+    _find(app, "text_area", "Paste Job Description").set_value("Half-typed text")
+    _find(app, "text_input", "Job Title").set_value("Engineer")
+    _find(app, "text_input", "Company Name").set_value("Alpha")
+    _go(app, "pipeline")  # the edits and the click arrive together
+    _go(app, "export")
+    _go(app, "discovery")
+    assert app.radio(key="discovery_mode").value == "Paste Job Description"
+    assert _find(app, "text_area", "Paste Job Description").value == "Half-typed text"
+    assert _find(app, "text_input", "Job Title").value == "Engineer"
+    _click(app, "Add Job")
+    assert app.session_state["selected_jobs"][0].description == "Half-typed text"
+    # Added: the form is ready for the next posting.
+    assert _find(app, "text_area", "Paste Job Description").value == ""
+    assert _find(app, "text_input", "Job Title").value == ""
+
+
+def test_incomplete_pasted_job_names_what_is_missing_and_keeps_the_rest(
+    temp_db, tmp_path
+):
+    app = _app(tmp_path, "discovery")
+    app.radio(key="discovery_mode").set_value("Paste Job Description").run()
+    _find(app, "text_input", "Job Title").set_value("Engineer")
+    _find(app, "text_input", "Company Name").set_value("   ")
+    _click(app, "Add Job")
+    assert app.session_state["selected_jobs"] == []
+    [warning] = [item.value for item in app.warning]
+    assert "job description" in warning and "company name" in warning
+    assert "job title" not in warning
+    assert _find(app, "text_input", "Job Title").value == "Engineer"
+
+
+def test_the_postal_address_does_not_have_to_be_retyped(temp_db, tmp_path):
+    app = _app(
+        tmp_path,
+        "draft",
+        cv_profile=CVProfile(name="S"),
+        selected_jobs=[JOB],
+        current_draft=EmailDraft(subject="s", body="b", company="Alpha"),
+    )
+    label = "Physical postal address"
+    _find(app, "text_input", label).set_value("1 Example Street")
+    _go(app, "contacts")
+    _go(app, "draft")
+    assert _find(app, "text_input", label).value == "1 Example Street"
+
+
+# -- Feedback that survives the rerun --------------------------------------- #
+
+
+def test_adding_jobs_confirms_after_the_rerun_and_only_once(temp_db, tmp_path):
+    app = _app(tmp_path, "discovery")
+    app.radio(key="discovery_mode").set_value("Paste Job Description").run()
+    _find(app, "text_area", "Paste Job Description").set_value("Build things")
+    _find(app, "text_input", "Job Title").set_value("Engineer")
+    _find(app, "text_input", "Company Name").set_value("Alpha")
+    _click(app, "Add Job")
+    assert any("Added Engineer at Alpha" in item.value for item in app.success)
+    app.run()
+    assert not any("Added Engineer" in item.value for item in app.success)
+
+    _go(app, "pipeline")
+    _click(app, "Add to pipeline")
+    assert any("Added to pipeline" in item.value for item in app.success)
+
+
+def test_a_job_that_was_not_stored_is_not_reported_as_added(
+    temp_db, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(facade, "persist_manual_job", Mock(side_effect=OSError("disk")))
+    app = _app(tmp_path, "discovery")
+    app.radio(key="discovery_mode").set_value("Paste Job Description").run()
+    _find(app, "text_area", "Paste Job Description").set_value("Build things")
+    _find(app, "text_input", "Job Title").set_value("Engineer")
+    _find(app, "text_input", "Company Name").set_value("Alpha")
+    _click(app, "Add Job")
+    assert not any("Added" in item.value for item in app.success)
+    assert _says(app, "could not be saved or scored")
+    assert _find(app, "text_area", "Paste Job Description").value == "Build things"
+
+
+def test_contact_search_reports_its_result_after_the_rerun(
+    temp_db, tmp_path, monkeypatch
+):
+    from core.llm import LocalLLMClient
+
+    monkeypatch.setattr(
+        "core.contact_finder.ContactFinder.find_contacts",
+        lambda *_, **__: [ContactCandidate(name="Pat", email="pat@example.test")],
+    )
+    app = _app(tmp_path, "contacts", llm_client=LocalLLMClient(), selected_jobs=[JOB])
+    _click(app, "Search Contacts")
+    assert any("Found 1 contact." in item.value for item in app.success)
+
+
+def test_preparing_without_a_cv_says_why_the_page_changed(temp_db, tmp_path):
+    job_id = facade.persist_manual_job(JOB)
+    app = _app(tmp_path, "pipeline")
+    app.button(key=f"prepare_{job_id}").click().run()
+    assert app.session_state["page"] == "onboarding"
+    assert any(
+        "Engineer at Alpha" in item.value and "CV first" in item.value
+        for item in app.info
+    )
+    _go(app, "discovery")
+    assert not _says(app, "CV first")
+
+
+# -- Raw technical text ----------------------------------------------------- #
+
+RAW = "Synthetic raw detail https://example.test/?app_key=not-a-real-key"
+
+
+@pytest.mark.parametrize("typed", ["boards.example.com/acme", "ftp://example.com"])
+def test_a_link_without_http_is_caught_before_any_request(
+    temp_db, tmp_path, monkeypatch, typed
+):
+    discover = Mock()
+    monkeypatch.setattr(facade, "discover_from_url", discover)
+    app = _app(tmp_path, "discovery")
+    _find(app, "text_input", "Careers page or job board URL").set_value(typed)
+    _click(app, "Discover jobs")
+    discover.assert_not_called()
+    assert _says(app, "starting with https://")
+
+
+@pytest.mark.parametrize("raised", [True, False])
+def test_discovery_failures_give_a_next_step_not_the_exception(
+    temp_db, tmp_path, monkeypatch, raised
+):
+    result = {"stored": 0, "method": "jsonld", "errors": [RAW]}
+    monkeypatch.setattr(
+        facade,
+        "discover_from_url",
+        Mock(side_effect=OSError(RAW)) if raised else Mock(return_value=result),
+    )
+    app = _app(tmp_path, "discovery")
+    _find(app, "text_input", "Careers page or job board URL").set_value(
+        "https://jobs.example.test"
+    )
+    _click(app, "Discover jobs")
+    assert not _says(app, "Synthetic raw") and not _says(app, "app_key")
+    assert _says(app, "Paste Job Description")
+
+
+@pytest.mark.parametrize("raised", [True, False])
+def test_job_board_failures_never_show_the_request(
+    temp_db, tmp_path, monkeypatch, raised
+):
+    result = SimpleNamespace(errors=[RAW], upserted=0, warnings=[])
+    monkeypatch.setattr(
+        facade,
+        "ingest_aggregator",
+        Mock(side_effect=OSError(RAW)) if raised else Mock(return_value=result),
+    )
+    app = _app(tmp_path, "discovery")
+    app.radio(key="discovery_mode").set_value("Job boards (API)").run()
+    _click(app, "Search job boards")
+    assert app.error
+    assert not _says(app, "Synthetic raw") and not _says(app, "app_key")
+
+
+@pytest.mark.parametrize(
+    ("page", "function"),
+    [
+        ("pipeline", "due_followups"),
+        ("pipeline", "top_jobs"),
+        ("pipeline", "pipeline_board"),
+        ("export", "digest_markdown"),
+    ],
+)
+def test_unreadable_data_is_explained_without_the_exception(
+    temp_db, tmp_path, monkeypatch, page, function
+):
+    monkeypatch.setattr(facade, function, Mock(side_effect=OSError(RAW)))
+    app = _app(tmp_path, page)
+    assert any("database" in item.value for item in app.error)
+    assert not _says(app, "Synthetic raw")
+
+
+def test_failed_generation_keeps_the_draft_and_hides_model_output(
+    temp_db, tmp_path, monkeypatch
+):
+    from core.llm import LocalLLMClient
+
+    for name in ("generate_email", "regenerate_email_with_angle"):
+        monkeypatch.setattr(
+            f"core.personalization.PersonalizationEngine.{name}",
+            Mock(side_effect=Exception(RAW)),
+        )
+    monkeypatch.setattr(facade, "cover_letter_for_job", Mock(side_effect=OSError(RAW)))
+    app = _app(
+        tmp_path,
+        "draft",
+        llm_client=LocalLLMClient(),
+        cv_profile=CVProfile(name="S"),
+        selected_jobs=[JOB],
+        current_draft=EmailDraft(subject="s", body="My own words", company="Alpha"),
+    )
+    for label in ("Generate Email", "Regenerate", "Draft cover letter"):
+        _click(app, label)
+        assert app.error, label
+        assert not _says(app, "Synthetic raw"), label
+        assert _find(app, "text_area", "Body").value == "My own words"
+
+
+def test_missing_sender_details_are_listed_by_label(temp_db, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "core.outreach.verification._default_resolver", lambda _: ["mx.example.test"]
+    )
+    app = _app(
+        tmp_path,
+        "draft",
+        cv_profile=CVProfile(name="S", email="s@example.test"),
+        selected_jobs=[JOB],
+        current_draft=EmailDraft(subject="s", body="b", company="Alpha"),
+    )
+    _find(app, "text_input", "Recipient Email").set_value("hm@example.test")
+    _click(app, "Run compliance check")
+    [error] = [item.value for item in app.error]
+    assert "Physical postal address" in error
+    assert "ComplianceConfig" not in error and "postal_address" not in error

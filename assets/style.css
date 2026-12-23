@@ -238,6 +238,27 @@ h1 + p {
     outline-offset: 2px;
 }
 
+/* Disabled must look disabled: solid amber that ignores clicks reads as
+   broken. After the primary rules, and matching their attribute selector, so
+   it wins. --muted keeps the label readable (5.4:1 on --panel). */
+.stButton > button:disabled,
+.stButton > button[kind="primary"]:disabled,
+.stButton > button[kind="primary"]:disabled:hover {
+    background: var(--panel);
+    border: 1px dashed var(--line-bright);
+    color: var(--muted);
+    cursor: not-allowed;
+}
+
+/* Buttons inside sidebar panels (AI settings > Connect AI) act on something;
+   they are not navigation rows, so they keep a button's outline. */
+[data-testid="stSidebar"] [data-testid="stExpander"] .stButton > button {
+    border: 1px solid var(--line-bright);
+    color: var(--text);
+    justify-content: center;
+    text-align: center;
+}
+
 /* ---------- Inputs ---------- */
 
 .stTextInput input,

@@ -309,7 +309,8 @@ def test_facade_reports_invalid_answers_instead_of_storing_them(temp_db):
     cv_id = facade.persist_cv(CV)
     result = facade.save_candidate_profile(cv_id, {"compensation": {"minimum": -5}})
     assert result["ok"] is False
-    assert "compensation.minimum" in result["error"]
+    # Shown on screen as it is, so it carries the form label, not the field path.
+    assert result["error"] == "Minimum pay fallback: enter 0 or more."
     assert facade.load_candidate_profile(cv_id) == CandidateProfile()
 
 

@@ -73,6 +73,7 @@ from .normalize import (
     utc_now,
 )
 from .outreach import ComplianceConfig, LIARecord, OutreachService, SendDecision
+from .presentation import application_details_problem
 from .resume import generate_cover_letter as _generate_cover_letter
 from .resume import lint as ats_lint
 from .resume import (
@@ -377,9 +378,7 @@ def profile_completeness(
 
 
 def _validation_message(exc: ValidationError) -> str:
-    return "; ".join(
-        f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
-    )
+    return application_details_problem(exc.errors())
 
 
 def job_for_drafting(job_id: int) -> Optional[JobPosting]:
@@ -459,9 +458,29 @@ _KEYWORD_PARAM = {
 }
 
 
+_PROVIDER_LABELS = {
+    "remotive": "Remotive",
+    "arbeitnow": "Arbeitnow",
+    "jobicy": "Jobicy",
+    "remoteok": "RemoteOK",
+    "himalayas": "Himalayas",
+    "themuse": "The Muse",
+    "adzuna": "Adzuna (needs a free API key)",
+}
+
+
 def aggregator_providers() -> list[str]:
-    """Every aggregator/board provider ``ingest_aggregator`` accepts."""
-    return sorted({*_KEYLESS_AGGREGATORS, "themuse", "adzuna"})
+    """Every aggregator/board provider ``ingest_aggregator`` accepts.
+
+    The first entry is what a new user searches by default, so boards that
+    work without setup come first and Adzuna, which requires a key, last.
+    """
+    return [*_KEYLESS_AGGREGATORS, "themuse", "adzuna"]
+
+
+def provider_label(provider: str) -> str:
+    """The board's own name for a provider id, or the id if it has none."""
+    return _PROVIDER_LABELS.get(provider.lower(), provider)
 
 
 def aggregator_supports_keywords(provider: str) -> bool:

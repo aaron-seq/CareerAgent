@@ -5,13 +5,21 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pydantic import ValidationError
 
+from core.candidate import CandidateProfile
 from core.presentation import (
     GHOST_RISK_THRESHOLD,
+    ai_problem,
+    amount_text,
+    application_details_problem,
+    discovery_problem,
     format_relative_date,
     format_salary,
     job_chips,
+    link_problem,
     match_quality,
+    outreach_problem,
     risk_notes,
     truncate,
 )
@@ -156,3 +164,130 @@ def test_job_chips_take_the_facade_card_shape():
 def test_ghost_threshold_matches_the_pipeline_filter():
     assert risk_notes({"ghost_score": GHOST_RISK_THRESHOLD}) == []
     assert risk_notes({"ghost_score": GHOST_RISK_THRESHOLD + 0.01})
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (130000.0, "130000"),
+        (1234567.0, "1234567"),
+        (42.75, "42.75"),
+        (0.0, "0"),
+        (0.1, "0.1"),
+        (None, ""),
+    ],
+)
+def test_amount_text_shows_the_number_people_typed(value, expected):
+    assert amount_text(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        (
+            {"availability": {"notice_period_weeks": "abc"}},
+            "Notice period in weeks: enter a whole number, such as 4.",
+        ),
+        (
+            {"availability": {"notice_period_weeks": 105}},
+            "Notice period in weeks: enter 104 or less.",
+        ),
+        (
+            {"compensation": {"target": "130,000"}},
+            "Expected pay: enter a number without commas or symbols, such as 45000.",
+        ),
+        (
+            {"compensation": {"minimum": -1}},
+            "Minimum pay fallback: enter 0 or more.",
+        ),
+        (
+            {"compensation": {"currency": "usd"}},
+            "Pay currency: use a three-letter code in capitals, such as USD.",
+        ),
+        (
+            {"compensation": {"minimum": 20, "target": 10}},
+            "Pay: Expected pay must be at least the minimum pay.",
+        ),
+        (
+            {"demographics": {"pronouns": "x" * 5001}},
+            "Pronouns: use at most 5000 characters.",
+        ),
+        ({"unheard_of": {"nested": 1}, "location": 5}, "Current city or region: "),
+    ],
+)
+def test_application_details_problems_use_the_form_labels(answers, expected):
+    with pytest.raises(ValidationError) as caught:
+        CandidateProfile.model_validate(answers)
+    problem = application_details_problem(caught.value.errors())
+    assert problem.startswith(expected)
+    assert "Input should" not in problem and "_" not in problem
+
+
+def test_application_details_problem_covers_an_unlabelled_field():
+    problem = application_details_problem(
+        [{"loc": ("new_section", 0, "raw_name"), "type": "brand_new", "msg": "raw"}]
+    )
+    assert problem == "Application details: check this answer and try again."
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("robots.txt disallows fetching this URL", "asks automated tools"),
+        ("no JSON-LD JobPosting found on the page", "No job details"),
+        ("workday has no public feed adapter; paste", "cannot be read automatically"),
+        ("greenhouse: Client error '404 Not Found' for url 'https://x'", "not found"),
+        ("Adzuna needs ADZUNA_APP_ID and ADZUNA_APP_KEY in the", "free API key"),
+        ("remotive: Server error '503 Service Unavailable' for url", "try again"),
+        ("[Errno -2] Name or service not known", "try again"),
+        (None, "try again"),
+    ],
+)
+def test_discovery_problem_replaces_technical_text(error, expected):
+    problem = discovery_problem(error)
+    assert expected in problem
+    assert error is None or error not in problem
+    assert "http" not in problem.lower()
+
+
+@pytest.mark.parametrize("url", ["", "  ", "example.com/jobs", "ftp://x", "https://"])
+def test_link_problem_asks_for_a_full_link(url):
+    assert "https://" in (link_problem(url) or "")
+
+
+def test_link_problem_accepts_web_links():
+    assert link_problem("https://example.com/jobs") is None
+    assert link_problem(" HTTP://example.com ") is None
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("Free-tier rate limit hit. Wait", "limit"),
+        ("LLM request timed out.", "too long"),
+        ("Model 'x' not found. Please run", "not available"),
+        ("API key rejected. Check", "GROQ_API_KEY"),
+        ("No API key. Set", "GROQ_API_KEY"),
+        ("Response validation failed: private CV text", "try again"),
+    ],
+)
+def test_ai_problem_says_what_to_do_next(error, expected):
+    problem = ai_problem(Exception(error))
+    assert expected in problem and "private" not in problem
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("recipient is on the suppression list", "opted out"),
+        ("no recipient email", "Add a recipient email"),
+        ("missing or incomplete LIA (GDPR)", "LIA purpose"),
+        ("unverifiable email: invalid syntax", "not a valid email address"),
+        ("unverifiable email: no MX record for domain", "does not accept mail"),
+        ("unverifiable email: MX lookup unavailable; retry", "try again"),
+        ("send cap or minimum interval reached for this window", "limit"),
+        ("something new", "could not be cleared"),
+    ],
+)
+def test_outreach_problem_explains_each_gate_reason(reason, expected):
+    assert expected in outreach_problem(reason)
