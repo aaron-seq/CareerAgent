@@ -988,7 +988,11 @@ def _render_cv_builder() -> None:
                     st.error(str(exc))
                 else:
                     if _save_cv_profile(created):
-                        st.session_state.cv_save_notice = "Your CV is saved. Review its readiness and download the format you need."
+                        _flash(
+                            "Your CV is saved. Review its readiness and download "
+                            "the format you need.",
+                            slot="cv",
+                        )
                         _rerun()
         with preview_column:
             _render_cv_draft_preview(data, prefix)
@@ -1474,8 +1478,6 @@ def page_onboarding():
     _render_saved_cv_picker()
 
     llm_ready = bool(st.session_state.llm_client)
-    if st.session_state.get("cv_save_notice"):
-        st.success(st.session_state.cv_save_notice)
     _render_flash("cv")
     if st.session_state.get("cv_backup_warning"):
         st.warning(st.session_state.cv_backup_warning)
@@ -1535,7 +1537,11 @@ def page_onboarding():
                         progress_bar.progress(100, text=f"Complete in {elapsed:.1f}s!")
 
                         if _save_cv_profile(profile):
-                            st.session_state.cv_save_notice = f"CV parsed and saved. Found {len(profile.experiences)} work experiences."
+                            _flash(
+                                "CV parsed and saved. Found "
+                                f"{len(profile.experiences)} work experiences.",
+                                slot="cv",
+                            )
                             if parser.omitted_chars:
                                 _flash(
                                     f"Your CV is long, so its last "

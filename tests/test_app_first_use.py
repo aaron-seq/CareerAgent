@@ -324,6 +324,17 @@ def test_preparing_without_a_cv_says_why_the_page_changed(temp_db, tmp_path):
     assert not _says(app, "CV first")
 
 
+def test_the_cv_saved_message_does_not_outlive_the_save(temp_db, tmp_path):
+    """It used to stay over unsaved edits, failed saves and other CVs."""
+    app = _app(tmp_path)
+    _find(app, "text_input", "Full name").set_value("Synthetic Candidate")
+    _find(app, "text_area", "Skills (one per line)").set_value("Python")
+    _click(app, "Create CV and check readiness")
+    assert any("Your CV is saved" in item.value for item in app.success)
+    _find(app, "text_input", "Full name").set_value("Unsaved edit").run()
+    assert not any("saved" in item.value for item in app.success)
+
+
 # -- Raw technical text ----------------------------------------------------- #
 
 RAW = "Synthetic raw detail https://example.test/?app_key=not-a-real-key"
