@@ -114,6 +114,15 @@ def test_pipeline_flow(temp_db):
 def test_advance_illegal_transition_returns_error(temp_db):
     # No such application.
     assert facade.advance_application(999, "applied")["ok"] is False
+    job_id = facade.persist_manual_job(JobPosting(title="Engineer", company="Acme"))
+    app_id = facade.add_to_pipeline(job_id)["application_id"]
+    assert facade.advance_application(app_id, "applied")["ok"]
+    # Errors reach the screen as they are, so they name stages, not enum text.
+    illegal = facade.advance_application(app_id, "offer")
+    assert illegal["ok"] is False
+    assert illegal["error"] == "It is at Applied, which cannot move to Offer."
+    unknown = facade.advance_application(app_id, "ghosted")
+    assert unknown == {"ok": False, "error": "Choose one of the listed stages."}
 
 
 def test_compliance_gate_and_opt_out(temp_db):
@@ -912,6 +921,35 @@ def test_snooze_followup_clears_it_from_the_due_list(temp_db):
 
 
 @respx.mock
+def test_snooze_moves_a_long_overdue_reminder_into_the_future(temp_db):
+    """Issue #69: the delay was added to the stale date, so it stayed overdue."""
+    app_id = _seed_application()
+    facade.advance_application(app_id, "applied")
+    _shift_follow_up(app_id, -17)
+    assert facade.due_followups()[0]["days_until_follow_up"] <= -10
+
+    res = facade.snooze_followup(app_id, days=3)
+    assert res["ok"] is True
+    assert facade.due_followups() == []
+    card = facade.pipeline_board()["applied"][0]
+    assert card["next_follow_up"] == res["next_follow_up"]
+    assert card["days_until_follow_up"] == 2  # 3 days less the moments since
+
+
+@respx.mock
+def test_snooze_reports_an_invalid_day_count_and_keeps_the_reminder(temp_db):
+    app_id = _seed_application()
+    facade.advance_application(app_id, "applied")
+    _shift_follow_up(app_id, -8)
+    before = facade.due_followups()[0]["next_follow_up"]
+    for days in (0, -1, 10_000):
+        res = facade.snooze_followup(app_id, days=days)
+        assert res["ok"] is False
+        assert "1 to 365" in res["error"]
+    assert facade.due_followups()[0]["next_follow_up"] == before
+
+
+@respx.mock
 def test_offer_card_shows_no_follow_up(temp_db):
     """The board card at OFFER must not say "due in Nd" -- even for a row
     whose stale date predates the tracking fix."""
@@ -1030,3 +1068,64 @@ def test_export_all_data_includes_pipeline_notes_and_cv(temp_db, tmp_path):
     assert apps[0]["company"] == "Stripe"
     assert cv["skills"] == _cv().skills
     assert "README.txt" in names
+
+
+def test_export_links_each_application_to_its_saved_cv(temp_db, tmp_path):
+    """Issue #71: with several saved CVs the ZIP lost which one was used."""
+    import json
+    from zipfile import ZipFile
+
+    from sqlmodel import select
+
+    from core.db import get_session
+    from core.db.tables import ApplicationRow, CVProfileRow
+    from core.storage import LocalStorage
+
+    backend = facade.persist_cv(CVProfile(name="Backend CV", skills=["Python"]))
+    data = facade.persist_cv(CVProfile(name="Data CV", skills=["SQL"]))
+    linked = {}
+    for title, cv_id in (("Backend", backend), ("Data", data), ("No CV", None)):
+        job_id = facade.persist_manual_job(JobPosting(title=title, company="Example"))
+        app_id = facade.add_to_pipeline(job_id, cv_id)["application_id"]
+        linked[app_id] = cv_id
+
+    with ZipFile(
+        facade.export_all_data(LocalStorage(str(tmp_path / "data")))
+    ) as archive:
+        names = set(archive.namelist())
+        apps = json.loads(archive.read("pipeline/applications.json"))
+        cvs = {
+            cv_id: json.loads(archive.read(f"cv_profiles/saved_cv_{cv_id}.json"))
+            for cv_id in (backend, data)
+        }
+    assert {a["application_id"]: a["cv_profile_id"] for a in apps} == linked
+    assert set(apps[0]) == {
+        "application_id",
+        "cv_profile_id",
+        "title",
+        "company",
+        "location",
+        "url",
+        "status",
+        "notes",
+        "applied_at",
+        "next_follow_up",
+        "created_at",
+        "updated_at",
+    }
+    assert cvs[backend]["name"] == "Backend CV" and cvs[data]["name"] == "Data CV"
+    assert "README.txt" in names
+
+    # Exporting reads the database; it does not change what is stored there.
+    with get_session() as session:
+        assert {
+            row.id: row.cv_profile_id for row in session.exec(select(ApplicationRow))
+        } == linked
+        assert session.get(CVProfileRow, backend).payload
+
+
+@pytest.mark.parametrize("address", ["", "   ", "hm@example", "not an address"])
+def test_an_opt_out_needs_a_usable_address(temp_db, address):
+    """A typo would be stored as a hash that never matches anyone."""
+    with pytest.raises(ValueError, match="valid email address"):
+        facade.record_opt_out(address)

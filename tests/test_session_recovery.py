@@ -260,7 +260,8 @@ def test_new_browser_restores_manual_job_contact_cv_preferences_without_model(
     monkeypatch.setattr(facade, "refresh_matches", no_refresh)
     restored = _app(storage)
     assert restored.session_state["cv_id"] == cv_id
-    assert any("Re-score matches" in warning.value for warning in restored.warning)
+    # Saved scores carry their own CV, so restoring one needs no blanket warning.
+    assert not any("Re-score matches" in item.value for item in restored.warning)
     assert restored.session_state["cv_profile"] == cv
     assert (
         restored.session_state["selected_jobs"][0].description

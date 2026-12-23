@@ -8,17 +8,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import streamlit as st
 from dotenv import load_dotenv
 
 from core import facade
-from core.contact_finder import ContactFinder
+from core.contact_finder import ContactFinder, SearchUnavailable
 from core.cv_parser import CVParser
+from core.db import DatabaseUpgradeError
 from core.job_finder import JobFinder
 
 # Core imports
@@ -27,11 +30,25 @@ from core.logging_config import configure_logging
 from core.models import CVProfile, EmailDraft, JobPosting, SearchQuery
 from core.outreach import ComplianceConfig, LIARecord
 from core.personalization import PersonalizationEngine
+from core.presentation import (
+    ai_problem,
+    amount_text,
+    cv_import_problem,
+    discovery_problem,
+    job_chips,
+    link_problem,
+    missing_sender_details,
+    outreach_problem,
+    risk_notes,
+)
+from core.resume.tailor import FabricationError
 from core.storage import LocalStorage
 from core.validators import DraftValidator
 
 load_dotenv()
 configure_logging()  # level from CAREERAGENT_LOG_LEVEL (default INFO)
+# Under "core" because that is the only logger configure_logging() handles.
+logger = logging.getLogger("core.app")
 
 # Page config
 st.set_page_config(
@@ -162,6 +179,67 @@ def _rerun() -> None:
     st.rerun()
 
 
+def _flash(message: str, kind: str = "success", slot: str = "page") -> None:
+    """Queue feedback for the next run; ``st.rerun()`` wipes anything drawn now.
+
+    ``slot`` names where it appears, so the result of a click low on a long
+    page is not reported above the visible area.
+    """
+    st.session_state.setdefault("flash", []).append((slot, kind, message))
+
+
+def _render_flash(slot: str = "page") -> None:
+    queue = st.session_state.get("flash", [])
+    st.session_state.flash = [item for item in queue if item[0] != slot]
+    for _, kind, message in (item for item in queue if item[0] == slot):
+        getattr(st, kind)(message)
+
+
+def _log_failure(action: str, exc: Exception) -> None:
+    """Keep the diagnosis in the server log; messages may quote personal data."""
+    logger.warning("%s failed (%s)", action, type(exc).__name__)
+
+
+def _attempt(action: str, write: Callable[..., dict[str, Any]], *args) -> dict:
+    """Run a tracking write; a raised database error is a failed write too."""
+    try:
+        return write(*args)
+    except Exception as exc:
+        _log_failure(action, exc)
+        return {
+            "ok": False,
+            "error": "Check that the app can write to its database, then try again.",
+        }
+
+
+def _score_jobs(done: str) -> bool:
+    """Score the stored jobs for the active CV; ``done`` already succeeded.
+
+    A failure must not read as a failure of that earlier step, so it becomes a
+    notice of its own that stays until scoring works.
+    """
+    try:
+        if st.session_state.cv_profile:
+            facade.refresh_matches(st.session_state.cv_profile)
+        st.session_state.match_refresh_warning = None
+        return True
+    except Exception as exc:
+        _log_failure("Scoring jobs", exc)
+        st.session_state.match_refresh_warning = (
+            f"{done}, but job matches could not be updated. Choose Re-score matches "
+            "in Pipeline to score them."
+        )
+        return False
+
+
+def _score_imported_jobs() -> None:
+    with st.spinner("Scoring against your CV..."):
+        scored = _score_jobs("The jobs are saved")
+    # Pipeline shows the notice further down, with the button that fixes it.
+    if not scored and st.session_state.page != "pipeline":
+        st.warning(st.session_state.match_refresh_warning)
+
+
 def _use_profile(profile: CVProfile, cv_id: int | None = None) -> None:
     """Replace the active profile and invalidate its generated UI material."""
     st.session_state.cv_profile = profile
@@ -176,39 +254,68 @@ def _use_profile(profile: CVProfile, cv_id: int | None = None) -> None:
             ("draft_subject_", "draft_body_", "cover_text_")
         ):
             del st.session_state[key]
-    try:
-        with st.spinner("Updating job matches for this CV..."):
-            facade.refresh_matches(profile)
-        st.session_state.match_refresh_warning = None
-    except Exception:
-        st.session_state.match_refresh_warning = (
-            "Your CV is ready, but job matches could not be updated. Choose "
-            "Re-score matches in Pipeline before relying on the displayed scores."
-        )
+    with st.spinner("Updating job matches for this CV..."):
+        _score_jobs("Your CV is ready")
 
 
-def _select_job(job: JobPosting) -> None:
-    """Keep explicit job additions available to both drafting and tracking."""
-    notices = []
+def _select_job(job: JobPosting) -> bool:
+    """Keep explicit job additions available to both drafting and tracking.
+
+    Reports the outcome on the next run; ``False`` when it was not stored.
+    """
+    name = f"{job.title} at {job.company}"
     if job not in st.session_state.selected_jobs:
         st.session_state.selected_jobs.append(job)
         try:
             st.session_state.storage.save_job_posting(job)
-        except Exception:
-            notices.append(
-                "This job is selected, but its local backup could not be saved."
+        except Exception as exc:
+            _log_failure("Saving a job backup", exc)
+            _flash(
+                "This job is selected, but its local backup could not be saved.",
+                "warning",
+                "discovery",
             )
     try:
         job_id = facade.persist_manual_job(job)
         st.session_state.selected_job_refs[facade.workspace_job_key(job)] = job_id
-        if st.session_state.cv_profile:
-            facade.refresh_matches(st.session_state.cv_profile)
-    except Exception:
-        notices.append(
+    except Exception as exc:
+        _log_failure("Saving a selected job", exc)
+        _flash(
             "This job is selected, but could not be saved or scored in Pipeline. "
-            "Check database access and add it again to retry."
+            "Check database access and add it again to retry.",
+            "warning",
+            "discovery",
         )
-    st.session_state.job_save_notice = " ".join(notices)
+        return False
+    _score_jobs("The job is saved")
+    _flash(
+        f"Added {name}. It is in Pipeline and ready in Draft Studio.",
+        slot="discovery",
+    )
+    return True
+
+
+def _add_pasted_job() -> None:
+    """Add the pasted posting, clearing the form only once it is stored."""
+    fields = {
+        "jd_text": "the job description",
+        "jd_title": "the job title",
+        "jd_company": "the company name",
+    }
+    values = {key: st.session_state[key].strip() for key in fields}
+    missing = [label for key, label in fields.items() if not values[key]]
+    if missing:
+        _flash(f"Please add {', '.join(missing)}.", "warning", "discovery")
+        return
+    if _select_job(
+        JobPosting(
+            title=values["jd_title"],
+            company=values["jd_company"],
+            description=values["jd_text"],
+        )
+    ):
+        for key in fields:
+            st.session_state[key] = ""
 
 
 def _activate_draft_job(job: JobPosting) -> str:
@@ -241,33 +348,146 @@ def _set_current_draft(draft: EmailDraft, workspace_key: str) -> None:
     st.session_state[f"draft_body_{workspace_key}"] = draft.body
 
 
+def _save_draft_locally(draft: EmailDraft) -> bool:
+    """Add a draft to this session's history only once it is really on disk."""
+    try:
+        st.session_state.storage.save_email_draft(draft)
+    except Exception as exc:
+        _log_failure("Saving an email draft", exc)
+        return False
+    # A copy: the open draft keeps changing with the editor.
+    st.session_state.draft_history.append(draft.model_copy(deep=True))
+    return True
+
+
+def _record_opt_out() -> None:
+    address = st.session_state.opt_out_email.strip()
+    try:
+        facade.record_opt_out(address)
+    except ValueError as exc:
+        _flash(str(exc), "error", "opt_out")
+    except Exception as exc:
+        _log_failure("Recording an opt-out", exc)
+        _flash(
+            "The opt-out was not recorded. Check database access, then try again. "
+            "Do not contact this person in the meantime.",
+            "error",
+            "opt_out",
+        )
+    else:
+        st.session_state.opt_out_email = ""
+        _flash(f"Recorded. Gmail drafts to {address} are now blocked.", slot="opt_out")
+
+
+def _gmail_problem(exc: Exception, config: ComplianceConfig) -> str:
+    blocked = "Outreach blocked: "
+    if str(exc).startswith(blocked):
+        reason = str(exc).removeprefix(blocked)
+        return f"No Gmail draft was created. {outreach_problem(reason)}"
+    if config.validate():
+        return missing_sender_details(config.validate())
+    if isinstance(exc, FileNotFoundError):
+        return (
+            "Gmail is not set up. Download OAuth credentials from Google Cloud "
+            "Console, save them as credentials.json and try again. You can use "
+            "Save Local without Gmail."
+        )
+    return (
+        "Gmail did not confirm the draft. Look in your Gmail drafts before you try "
+        "again, and check your connection and Gmail sign-in."
+    )
+
+
 def _prepare_application(job_id: int) -> None:
     """Choose the next screen before Streamlit renders the page body."""
     try:
         job = facade.job_for_drafting(job_id)
         if job is None:
-            st.session_state.prepare_job_error = (
-                "This posting is no longer available. Refresh the jobs list."
+            _flash(
+                "This posting is no longer available. Refresh the jobs list.", "error"
             )
             return
         if job not in st.session_state.selected_jobs:
             st.session_state.selected_jobs.append(job)
         st.session_state.selected_job_refs[facade.workspace_job_key(job)] = job_id
         st.session_state.draft_job_selection = st.session_state.selected_jobs.index(job)
-        st.session_state.page = "draft" if st.session_state.cv_profile else "onboarding"
-        st.session_state.prepare_job_error = None
+        if st.session_state.cv_profile:
+            st.session_state.page = "draft"
+        else:
+            st.session_state.page = "onboarding"
+            _flash(
+                f"Add or restore your CV first. {job.title} at {job.company} stays "
+                "selected and will be ready in Draft Studio.",
+                "info",
+            )
         _persist_workspace()
     except Exception as exc:
-        st.session_state.prepare_job_error = f"Could not open this job: {exc}"
+        _log_failure("Opening a job for drafting", exc)
+        _flash(
+            "This job could not be opened. Check database access, then try again.",
+            "error",
+        )
 
 
 _initial_workspace_keys = set(st.session_state)
 init_session_state()
 
-# Ensure the database schema exists (Phase 1+). Non-fatal if it can't init so
-# the legacy JSON-only flow still works.
+# Streamlit drops a widget's value once a run does not draw it. Writing it back
+# keeps what someone typed or chose while they look at another page.
+_KEPT_WIDGETS = (
+    "application_detail",
+    "discovery_mode",
+    "careers_url",
+    "board_provider",
+    "board_keywords",
+    "search_query",
+    "job_url",
+    "jd_text",
+    "jd_title",
+    "jd_company",
+    "outreach_postal_address",
+)
+# Pipeline filters and the values that filter nothing. Saved preferences are not
+# applied: they describe a search, and would hide jobs without saying so.
+JOBS_PAGE = 25
+_JOB_FILTERS = {
+    "filter_query": "",
+    "filter_location": "",
+    "filter_source": "",
+    "filter_min_score": 0,
+    "filter_remote": False,
+    "filter_ghosts": False,
+    "filter_visa": False,
+    "filter_level": "Any",
+}
+
+
+def _clear_job_filters() -> None:
+    for key, empty in _JOB_FILTERS.items():
+        st.session_state[key] = empty
+    st.session_state.jobs_shown = JOBS_PAGE
+
+
+def _show_more_jobs() -> None:
+    st.session_state.jobs_shown += JOBS_PAGE
+
+
+st.session_state.setdefault("jobs_shown", JOBS_PAGE)
+for name, empty in _JOB_FILTERS.items():
+    st.session_state.setdefault(name, empty)
+for kept in (*_KEPT_WIDGETS, *_JOB_FILTERS):
+    if kept in st.session_state:
+        st.session_state[kept] = st.session_state[kept]
+
+# Ensure the database schema exists and is current. Other failures are not fatal,
+# so the legacy JSON-only flow still works.
 try:
     facade.init_persistence()
+except DatabaseUpgradeError as exc:
+    # Every screen would offer to save into a database this version cannot use.
+    st.title("CareerAgent")
+    st.error(str(exc))  # written for people
+    st.stop()
 except Exception:  # pragma: no cover - defensive UI guard
     st.warning(
         "The database could not be opened. Check its location and permissions before saving."
@@ -279,18 +499,18 @@ if not st.session_state.get("workspace_recovery_attempted"):
     try:
         recovered = facade.restore_workspace(st.session_state.storage)
         if recovered is not None:
+            # Said once: they describe this restore, not the rest of the session.
+            for notice in recovered["notices"]:
+                _flash(notice, "warning")
             for name, value in recovered["state"].items():
                 if name not in _initial_workspace_keys:
                     st.session_state[name] = value
-            st.session_state.workspace_recovery_notices = recovered["notices"]
         st.session_state.workspace_saved_signature = _workspace_signature()
     except Exception:
         st.session_state.workspace_recovery_blocked = True
 
 
 def _render_workspace_notices() -> None:
-    for notice in st.session_state.get("workspace_recovery_notices", []):
-        st.warning(notice)
     if st.session_state.get("workspace_recovery_blocked"):
         st.warning(
             "Saved workspace recovery failed. Check your encryption key and storage, then reload. "
@@ -423,16 +643,27 @@ def render_sidebar():
                         ):
                             st.session_state.llm_client = llm
                             st.success(f"Connected to {model}")
-                        elif use_cloud:
-                            st.error(
-                                "Groq or the selected model is unavailable. Check GROQ_API_KEY and the model."
-                            )
+                        elif isinstance(llm, CloudLLMClient):
+                            if llm.check_connection():
+                                st.error(
+                                    f"Groq does not offer the model '{model}' to your "
+                                    "key. Enter another one above."
+                                    f"{llm._available_models_hint()}"
+                                )
+                            else:
+                                st.error(
+                                    "Groq did not accept the connection. Check "
+                                    "GROQ_API_KEY and your internet connection."
+                                )
                         else:
                             st.error(
                                 f"Ollama or the selected model is unavailable. Start Ollama and run `ollama pull {model}`."
                             )
-                    except Exception as e:
-                        st.error(f"Error: {e}")
+                    except ValueError as exc:  # no key; the message says where
+                        st.error(str(exc))
+                    except Exception as exc:
+                        _log_failure("Connecting AI", exc)
+                        st.error(f"AI is not connected. {ai_problem(exc)}")
 
         if st.session_state.llm_client:
             st.caption(f"Connected: {st.session_state.llm_client.model}")
@@ -813,7 +1044,11 @@ def _render_cv_builder() -> None:
                     st.error(str(exc))
                 else:
                     if _save_cv_profile(created):
-                        st.session_state.cv_save_notice = "Your CV is saved. Review its readiness and download the format you need."
+                        _flash(
+                            "Your CV is saved. Review its readiness and download "
+                            "the format you need.",
+                            slot="cv",
+                        )
                         _rerun()
         with preview_column:
             _render_cv_draft_preview(data, prefix)
@@ -992,7 +1227,7 @@ def _render_application_details() -> None:
                 **_application_detail_widget(
                     cv_id,
                     f"compensation.{field}",
-                    "" if compensation[field] is None else str(compensation[field]),
+                    amount_text(compensation[field]),
                 ),
             )
         st.caption(
@@ -1219,6 +1454,75 @@ def _render_apply_target(job_id: int | None, label: str = "Open application") ->
     st.caption(target["note"])
 
 
+#: Saved CVs listed at first and added by each "Show older CVs" click.
+SAVED_CV_PAGE = 20
+
+
+def _show_older_cvs() -> None:
+    st.session_state.saved_cv_pages += 1
+
+
+def _render_saved_cv_picker() -> None:
+    """Restore any saved CV; the newest are listed first and the rest on request."""
+    pages = st.session_state.setdefault("saved_cv_pages", 1)
+    try:
+        with st.spinner("Loading saved CVs..."):
+            saved = {
+                item["id"]: item
+                for page in range(pages)
+                for item in facade.saved_cv_profiles(
+                    limit=SAVED_CV_PAGE, offset=page * SAVED_CV_PAGE
+                )
+            }
+            older = min(facade.saved_cv_count() - len(saved), SAVED_CV_PAGE)
+    except Exception as exc:
+        _log_failure("Listing saved CVs", exc)
+        st.warning("Saved profiles could not be listed. Check database access.")
+        return
+    labels = {
+        cv_id: f"{item['name'] or 'Unnamed profile'} (saved {item['saved_label']})"
+        for cv_id, item in saved.items()
+    }
+    active = st.session_state.cv_id
+    if active is not None and st.session_state.cv_profile:
+        # Listed even when it is older than the pages loaded so far.
+        labels.setdefault(active, st.session_state.cv_profile.name or "Unnamed profile")
+        labels[active] += " - in use now"
+    if not labels:
+        st.caption("No saved CVs yet. CVs you create or import will be listed here.")
+        return
+    with st.expander("Use a saved CV", expanded=not st.session_state.cv_profile):
+        if st.session_state.get("saved_cv_choice") not in labels:
+            st.session_state.saved_cv_choice = next(iter(labels))
+        saved_id = st.selectbox(
+            "Saved profile",
+            list(labels),
+            format_func=labels.__getitem__,
+            key="saved_cv_choice",
+        )
+        if older > 0:
+            st.button(
+                f"Show {older} older CV{'s' if older > 1 else ''}",
+                key="show_older_cvs",
+                on_click=_show_older_cvs,
+            )
+        if st.button("Use this CV", use_container_width=True):
+            try:
+                profile = facade.load_cv(saved_id)
+                if profile is None:
+                    st.error(
+                        "That profile is unavailable. Choose another or upload a CV."
+                    )
+                else:
+                    _use_profile(profile, saved_id)
+                    _rerun()
+            except Exception:
+                st.error(
+                    "This CV could not be opened. Check database access and restore "
+                    "its original encryption key; keep the current key unchanged."
+                )
+
+
 # Page 1: Onboarding
 def page_onboarding():
     """Onboarding screen - CV upload and preferences"""
@@ -1227,41 +1531,10 @@ def page_onboarding():
         "Create, import or restore your CV, then prepare materials for the jobs you choose."
     )
     st.caption("CV building, downloads, job browsing and tracking work without AI.")
-    try:
-        saved_profiles = facade.saved_cv_profiles()
-    except Exception:
-        saved_profiles = []
-        st.warning("Saved profiles could not be listed. Check database access.")
-    if saved_profiles:
-        with st.expander("Use a saved CV", expanded=not st.session_state.cv_profile):
-            profiles_by_id = {item["id"]: item for item in saved_profiles}
-            saved_id = st.selectbox(
-                "Saved profile",
-                list(profiles_by_id),
-                format_func=lambda value: (
-                    f"{profiles_by_id[value]['name'] or 'Unnamed profile'} "
-                    f"(saved {profiles_by_id[value]['saved_label']})"
-                ),
-            )
-            if st.button("Use this CV", use_container_width=True):
-                try:
-                    profile = facade.load_cv(saved_id)
-                    if profile is None:
-                        st.error(
-                            "That profile is unavailable. Choose another or upload a CV."
-                        )
-                    else:
-                        _use_profile(profile, saved_id)
-                        _rerun()
-                except Exception:
-                    st.error(
-                        "This CV could not be opened. Check database access and restore "
-                        "its original encryption key; keep the current key unchanged."
-                    )
+    _render_saved_cv_picker()
 
     llm_ready = bool(st.session_state.llm_client)
-    if st.session_state.get("cv_save_notice"):
-        st.success(st.session_state.cv_save_notice)
+    _render_flash("cv")
     if st.session_state.get("cv_backup_warning"):
         st.warning(st.session_state.cv_backup_warning)
     build_tab, import_tab = st.tabs(["Build or edit a CV", "Import PDF or text"])
@@ -1320,14 +1593,27 @@ def page_onboarding():
                         progress_bar.progress(100, text=f"Complete in {elapsed:.1f}s!")
 
                         if _save_cv_profile(profile):
-                            st.session_state.cv_save_notice = f"CV parsed and saved. Found {len(profile.experiences)} work experiences."
+                            _flash(
+                                "CV parsed and saved. Found "
+                                f"{len(profile.experiences)} work experiences.",
+                                slot="cv",
+                            )
+                            if parser.omitted_chars:
+                                _flash(
+                                    f"Your CV is long, so its last "
+                                    f"{parser.omitted_chars:,} characters were not "
+                                    "read by the model. Compare the end of your CV "
+                                    "with the result, and add what is missing under "
+                                    "Build or edit a CV.",
+                                    "warning",
+                                    "cv",
+                                )
                             _rerun()
 
-                    except Exception as e:
-                        st.error(f"❌ Parsing failed: {e}")
-                        st.info(
-                            "Tip: Try a smaller model (qwen2.5:3b) or shorten the CV text."
-                        )
+                    except Exception as exc:
+                        _log_failure("Importing a CV", exc)
+                        progress_bar.empty()
+                        st.error(f"Your CV was not imported. {cv_import_problem(exc)}")
             else:
                 st.warning("Please upload a CV or paste text")
 
@@ -1385,11 +1671,11 @@ def page_onboarding():
 
         profile = st.session_state.cv_profile
 
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric("Name", profile.name or "N/A")
-        col2.metric("Email", profile.email or "N/A")
-        col3.metric("Projects", len(profile.projects))
-        col4.metric("Skills", len(profile.skills))
+        # Text, not tiles: a tile cuts off a long name or address.
+        st.text(f"{profile.name or 'No name yet'}\n{profile.email or 'No email yet'}")
+        col1, col2 = st.columns(2)
+        col1.metric("Projects", len(profile.projects))
+        col2.metric("Skills", len(profile.skills))
 
         with st.expander("View Full Profile"):
             st.json(profile.model_dump())
@@ -1529,6 +1815,7 @@ def page_discovery():
             "public API; otherwise it reads schema.org JSON-LD, honoring "
             "robots.txt. Job boards query aggregator APIs by keyword."
         ),
+        key="discovery_mode",
     )
 
     st.divider()
@@ -1538,16 +1825,19 @@ def page_discovery():
             "Careers page or job board URL",
             placeholder="https://boards.greenhouse.io/stripe",
             help="e.g. a Greenhouse/Lever/Ashby board, or any careers page.",
+            key="careers_url",
         )
         if st.button("Discover jobs", type="primary"):
-            if not careers_url:
-                st.warning("Enter a URL first")
+            problem = link_problem(careers_url)
+            if problem:
+                st.warning(problem)
             else:
                 with st.spinner("Detecting ATS / reading structured data..."):
                     try:
-                        result = facade.discover_from_url(careers_url)
-                    except Exception as e:
-                        result = {"stored": 0, "errors": [str(e)], "method": "error"}
+                        result = facade.discover_from_url(careers_url.strip())
+                    except Exception as exc:
+                        _log_failure("Reading a careers page", exc)
+                        result = {"stored": 0, "errors": [None], "method": "error"}
 
                 if result["stored"]:
                     method = (
@@ -1559,12 +1849,14 @@ def page_discovery():
                         f"Stored {result['stored']} job(s) via {method}. "
                         "See them scored on the Pipeline screen."
                     )
-                    if st.session_state.cv_profile:
-                        with st.spinner("Scoring against your CV..."):
-                            facade.refresh_matches(st.session_state.cv_profile)
+                    _score_imported_jobs()
                 else:
-                    for err in result.get("errors", ["Nothing found."]):
-                        st.warning(err)
+                    for problem in dict.fromkeys(
+                        discovery_problem(err) for err in result["errors"]
+                    ):
+                        st.warning(problem)
+                    if not result["errors"]:
+                        st.info("This board has no open jobs right now.")
                 for warning in result.get("warnings", []):
                     st.warning(warning)
                 if (
@@ -1591,12 +1883,18 @@ def page_discovery():
         )
         bcol1, bcol2 = st.columns([1, 2])
         with bcol1:
-            provider = st.selectbox("Provider", facade.aggregator_providers())
+            provider = st.selectbox(
+                "Provider",
+                facade.aggregator_providers(),
+                format_func=facade.provider_label,
+                key="board_provider",
+            )
         searchable = facade.aggregator_supports_keywords(provider)
         with bcol2:
             keywords = st.text_input(
                 "Keywords (optional)",
                 placeholder="machine learning",
+                key="board_keywords",
                 disabled=not searchable,
                 help=(
                     "This provider has no server-side search - it returns its "
@@ -1607,29 +1905,28 @@ def page_discovery():
             )
 
         if st.button("Search job boards", type="primary"):
-            with st.spinner(f"Querying {provider}..."):
+            board = facade.provider_label(provider)
+            with st.spinner(f"Searching {board}..."):
                 try:
                     result = facade.ingest_aggregator(provider, keywords=keywords)
-                except ValueError as e:
+                except Exception as exc:
+                    _log_failure("Searching a job board", exc)
                     result = None
-                    st.error(str(e))
-                except Exception as e:
-                    result = None
-                    st.error(f"Search failed: {e}")
+                    st.error(f"{board}: {discovery_problem(str(exc))}")
 
             if result is not None:
                 if result.errors:
-                    st.error(f"{provider} error: {result.errors[0]}")
+                    st.error(f"{board}: {discovery_problem(result.errors[0])}")
                 elif result.upserted:
                     st.success(
-                        f"Stored {result.upserted} job(s) from {provider}. "
+                        f"Stored {result.upserted} job(s) from {board}. "
                         "See them scored on the Pipeline screen."
                     )
-                    if st.session_state.cv_profile:
-                        with st.spinner("Scoring against your CV..."):
-                            facade.refresh_matches(st.session_state.cv_profile)
+                    _score_imported_jobs()
                 else:
                     st.warning("No jobs returned. Try different keywords.")
+                for warning in result.warnings:
+                    st.warning(warning)
 
         notice = facade.attribution_notice(provider)
         if notice:
@@ -1650,10 +1947,13 @@ def page_discovery():
         col1, col2 = st.columns([3, 1])
 
         with col1:
+            st.session_state.setdefault(
+                "search_query", "senior python developer remote"
+            )
             query = st.text_input(
                 "Search Query",
-                value="senior python developer remote",
                 help="e.g., 'machine learning engineer Berlin 2024'",
+                key="search_query",
             )
 
         with col2:
@@ -1672,8 +1972,12 @@ def page_discovery():
                     else:
                         st.warning("No jobs found. Try different keywords.")
 
-                except Exception as e:
-                    st.error(f"Search failed: {e}")
+                except Exception as exc:
+                    _log_failure("Searching the web", exc)
+                    st.error(
+                        "The web search did not work. Try again in a few minutes, or "
+                        "use a careers page link instead."
+                    )
 
         # Display results
         if "search_results" in st.session_state and st.session_state.search_results:
@@ -1687,12 +1991,13 @@ def page_discovery():
 
                     if st.button("Select This Job", key=f"select_{i}"):
                         _select_job(job)
-                        st.success(f"Added {job.title}")
                         _rerun()
 
     elif mode == "Paste Job URL":
         job_url = st.text_input(
-            "Job Post URL", placeholder="https://company.com/careers/job-id"
+            "Job Post URL",
+            placeholder="https://company.com/careers/job-id",
+            key="job_url",
         )
 
         if not st.session_state.llm_client:
@@ -1707,46 +2012,44 @@ def page_discovery():
                     "No model connected. Open AI settings in the sidebar, then choose Connect AI."
                 )
                 return
+            problem = link_problem(job_url)
+            if problem:
+                st.warning(problem)
+                return
+            failure = discovery_problem(None)
             with st.spinner("Fetching job details..."):
                 try:
                     finder = JobFinder(st.session_state.llm_client)
-                    job = finder.fetch_job_details(job_url)
-
-                    if job:
-                        _select_job(job)
-                        st.success("Job added!")
-                        _rerun()
-                    else:
-                        st.error("Failed to fetch job details")
-                except Exception as e:
-                    st.error(f"Error: {e}")
+                    job = finder.fetch_job_details(job_url.strip())
+                except Exception as exc:
+                    # Page problems return None, so this is the model.
+                    _log_failure("Reading a job page", exc)
+                    failure = f"The page was found, but not read. {ai_problem(exc)}"
+                    job = None
+            if job:
+                _select_job(job)
+                _rerun()
+            st.error(failure)
 
     else:  # Paste Job Description
-        job_desc = st.text_area(
+        st.text_area(
             "Paste Job Description",
             height=300,
             help="Paste the full job description text",
+            key="jd_text",
         )
 
         col1, col2 = st.columns(2)
         with col1:
-            job_title = st.text_input(
-                "Job Title", placeholder="Senior Software Engineer"
+            st.text_input(
+                "Job Title", placeholder="Senior Software Engineer", key="jd_title"
             )
         with col2:
-            company_name = st.text_input("Company Name", placeholder="Google")
+            st.text_input("Company Name", placeholder="Google", key="jd_company")
 
-        if st.button("Add Job", type="primary"):
-            if job_desc and job_title and company_name:
-                job = JobPosting(
-                    title=job_title, company=company_name, description=job_desc
-                )
-                _select_job(job)
-                st.success("Job added!")
-                _rerun()
-            else:
-                st.warning("Please fill all fields")
+        st.button("Add Job", type="primary", on_click=_add_pasted_job)
 
+    _render_flash("discovery")
     if st.button("View saved jobs in Pipeline", use_container_width=True):
         st.session_state.page = "pipeline"
         _rerun()
@@ -1794,9 +2097,9 @@ def page_contacts():
     llm_ready = bool(st.session_state.llm_client)
     if not llm_ready:
         st.info(
-            "Connect a model in the sidebar to search for contacts. You can "
-            "add a known contact or generate email patterns without it. "
-            "Generated patterns still need verification."
+            "To search for contacts, open AI settings in the sidebar and choose "
+            "Connect AI. You can add a known contact or generate email patterns "
+            "without it. Generated patterns still need verification."
         )
 
     # For each selected job
@@ -1829,10 +2132,18 @@ def page_contacts():
                                     contacts,
                                 )
                             )
-                            st.success(f"Found {len(contacts)} contacts")
+                        except SearchUnavailable as exc:
+                            st.error(str(exc))
+                        except Exception as exc:
+                            _log_failure("Searching for contacts", exc)
+                            st.error(f"The search did not work. {ai_problem(exc)}")
+                        else:
+                            _flash(
+                                f"Found {len(contacts)} "
+                                f"contact{'' if len(contacts) == 1 else 's'}.",
+                                slot=f"contacts_{idx}",
+                            )
                             _rerun()
-                        except Exception as e:
-                            st.error(f"Search failed: {e}")
 
             with col2:
                 with st.popover("Add Manual Contact"):
@@ -1858,6 +2169,7 @@ def page_contacts():
                                 st.session_state.found_contacts[job.company] = merged
                                 _rerun()
 
+            _render_flash(f"contacts_{idx}")
             # Show found contacts
             if job.company in st.session_state.found_contacts:
                 contacts = st.session_state.found_contacts[job.company]
@@ -1962,8 +2274,9 @@ def page_draft_studio():
     llm_ready = bool(st.session_state.llm_client)
     if not llm_ready:
         st.info(
-            "Connect a model in the sidebar to generate new messages. You can "
-            "tailor your resume and review existing materials without it."
+            "To generate messages, open AI settings in the sidebar and choose "
+            "Connect AI. You can tailor your resume and write an email yourself "
+            "without it."
         )
 
     # Job selector
@@ -2040,8 +2353,12 @@ def page_draft_studio():
                         st.session_state.tailored = facade.tailor_for_job(
                             st.session_state.cv_profile, current_job
                         )
-                    except Exception as e:
-                        st.error(f"Tailoring failed: {e}")
+                    except Exception as exc:
+                        _log_failure("Tailoring a resume", exc)
+                        st.error(
+                            "Your resume could not be tailored to this job, and is "
+                            "unchanged. Try again, or use your saved CV as it is."
+                        )
 
             tailored = st.session_state.get("tailored")
             if tailored:
@@ -2126,9 +2443,14 @@ def page_draft_studio():
                         st.session_state[f"cover_text_{workspace_key}"] = (
                             st.session_state.cover["letter"]
                         )
-                    except Exception as e:
+                    except FabricationError as exc:
+                        # Its message names the unsupported claim to check.
                         st.session_state.cover = None
-                        st.error(f"Cover letter rejected: {e}")
+                        st.error(f"This letter was discarded. {exc} Try again.")
+                    except Exception as exc:
+                        _log_failure("Drafting a cover letter", exc)
+                        st.session_state.cover = None
+                        st.error(f"No letter was drafted. {ai_problem(exc)}")
 
             cover = st.session_state.get("cover")
             if cover:
@@ -2162,7 +2484,8 @@ def page_draft_studio():
         with st.expander("Interview prep"):
             questions = facade.interview_questions(current_job, limit=10)
             st.caption(
-                "Likely questions derived from this job description, plus "
+                facade.interview_prep_note(current_job)
+                or "Likely questions derived from this job description, plus "
                 "standard behavioral prompts."
             )
             for q in questions:
@@ -2217,7 +2540,12 @@ def page_draft_studio():
         col_a, col_b, col_c = st.columns(3)
 
         with col_a:
-            angle = st.selectbox("Angle", ["technical", "impact", "product"])
+            angle = st.selectbox(
+                "Angle",
+                ["technical", "impact", "product"],
+                help="What an AI draft leads with: technical depth, measurable "
+                "results, or product sense.",
+            )
 
         with col_b:
             if st.button("Generate Email", type="primary", disabled=not llm_ready):
@@ -2233,12 +2561,20 @@ def page_draft_studio():
                         draft.recipient_email = recipient_email
                         _set_current_draft(draft, workspace_key)
                         _rerun()
-                    except Exception as e:
-                        st.error(f"Generation failed: {e}")
+                    except Exception as exc:
+                        _log_failure("Generating an email", exc)
+                        st.error(f"No email was generated. {ai_problem(exc)}")
 
         with col_c:
             if st.session_state.current_draft:
-                if st.button("Regenerate", disabled=not llm_ready):
+                if st.button(
+                    "Regenerate",
+                    disabled=not (
+                        llm_ready
+                        and st.session_state.current_draft.personalization_plan
+                    ),
+                    help="Rewrites an AI draft from the chosen angle.",
+                ):
                     with st.spinner("Regenerating..."):
                         try:
                             engine = PersonalizationEngine(st.session_state.llm_client)
@@ -2248,8 +2584,26 @@ def page_draft_studio():
                             draft.recipient_email = recipient_email
                             _set_current_draft(draft, workspace_key)
                             _rerun()
-                        except Exception as e:
-                            st.error(f"Regeneration failed: {e}")
+                        except Exception as exc:
+                            _log_failure("Regenerating an email", exc)
+                            st.error(f"Your draft is unchanged. {ai_problem(exc)}")
+
+        if not st.session_state.current_draft:
+            st.caption(
+                "No draft for this job yet. The quality and compliance checks work "
+                "the same on an email you write yourself."
+            )
+            if st.button("Write it myself", use_container_width=True):
+                _set_current_draft(
+                    EmailDraft(
+                        subject=f"{current_job.title} at {current_job.company}",
+                        body="",
+                        company=current_job.company,
+                        job_title=current_job.title,
+                    ),
+                    workspace_key,
+                )
+                _rerun()
 
         # Show draft
         if st.session_state.current_draft:
@@ -2329,7 +2683,12 @@ def page_draft_studio():
                         value=st.session_state.cv_profile.email or "",
                     )
                 with c2:
-                    postal_address = st.text_input("Physical postal address")
+                    postal_address = st.text_input(
+                        "Physical postal address",
+                        help="Anti-spam law (CAN-SPAM) requires one in outreach. "
+                        "A PO box works.",
+                        key="outreach_postal_address",
+                    )
                     unsubscribe = st.text_input(
                         "Opt-out (URL or mailto:)",
                         value=f"mailto:{st.session_state.cv_profile.email or ''}"
@@ -2338,7 +2697,23 @@ def page_draft_studio():
                 lia_purpose = st.text_input(
                     "LIA purpose (GDPR)",
                     value="Relevant B2B job application to a hiring contact.",
+                    help="LIA is a legitimate interest assessment: privacy law "
+                    "(GDPR) asks you to record why contacting this person is "
+                    "reasonable.",
                 )
+                st.markdown("**Someone asked you to stop?**")
+                st.caption(
+                    "Record their address and this app will not create Gmail drafts "
+                    "to it again. Only a protected fingerprint of the address is "
+                    "kept, and it cannot be removed here."
+                )
+                st.text_input(
+                    "Address that opted out",
+                    key="opt_out_email",
+                    placeholder="name@company.com",
+                )
+                st.button("Record opt-out", on_click=_record_opt_out)
+                _render_flash("opt_out")
 
             cfg = ComplianceConfig(
                 sender_name=sender_name,
@@ -2350,7 +2725,8 @@ def page_draft_studio():
                 campaign="outreach",
                 purpose=lia_purpose,
                 necessity="Direct role-specific contact.",
-                balancing="Business address + opt-out honored.",
+                balancing="Names the sender and a postal address, and offers an "
+                "opt-out. Recorded opt-outs block later drafts.",
             )
             gate_draft = EmailDraft.model_validate(
                 {
@@ -2369,9 +2745,16 @@ def page_draft_studio():
                         st.success("Compliance preview passed:")
                         st.code(decision.body)
                     else:
-                        st.error(f"Blocked: {decision.reason}")
-                except ValueError as e:
-                    st.error(f"Fill required fields: {e}")
+                        st.error(f"Blocked. {outreach_problem(decision.reason)}")
+                except Exception as exc:
+                    if cfg.validate():
+                        st.error(missing_sender_details(cfg.validate()))
+                    else:
+                        _log_failure("Checking compliance", exc)
+                        st.error(
+                            "The check could not run. Check database access, then "
+                            "try again."
+                        )
 
             st.divider()
 
@@ -2391,18 +2774,25 @@ def page_draft_studio():
                                     lia,
                                     gmail_client=st.session_state.gmail_client,
                                 )
+                            except Exception as exc:
+                                _log_failure("Creating a Gmail draft", exc)
+                                st.error(_gmail_problem(exc, cfg))
+                            else:
                                 st.session_state.current_draft = prepared
-                                st.session_state.draft_history.append(prepared)
-                                st.session_state.storage.save_email_draft(prepared)
-                                st.success(f"Draft created: {prepared.gmail_draft_id}")
-                            except Exception as e:
-                                st.error(f"Gmail Error: {e}")
+                                created = prepared.gmail_draft_id
+                                if _save_draft_locally(prepared):
+                                    st.success(f"Draft created: {created}")
+                                else:
+                                    st.warning(
+                                        f"Draft created in Gmail: {created}. Only "
+                                        "the copy on this computer could not be "
+                                        "saved. Choose Save Local to try that again. "
+                                        "Creating it again would add a second Gmail "
+                                        "draft."
+                                    )
 
             with col2:
-                if st.button("Save Local", use_container_width=True):
-                    st.session_state.draft_history.append(draft)
-                    st.session_state.storage.save_email_draft(draft)
-                    st.success("Draft saved!")
+                save_local = st.button("Save Local", use_container_width=True)
 
             with col3:
                 if st.button(
@@ -2413,10 +2803,30 @@ def page_draft_studio():
                         wa_draft = engine.generate_whatsapp_message(
                             st.session_state.cv_profile, current_job, phone=None
                         )
+                    except Exception as exc:
+                        _log_failure("Drafting a WhatsApp message", exc)
+                        st.error(f"No message was drafted. {ai_problem(exc)}")
+                    else:
                         st.session_state.current_wa_draft = wa_draft
-                        st.session_state.storage.save_whatsapp_draft(wa_draft)
-                    except Exception as e:
-                        st.error(f"WhatsApp Error: {e}")
+                        try:
+                            st.session_state.storage.save_whatsapp_draft(wa_draft)
+                        except Exception as exc:
+                            _log_failure("Saving a WhatsApp message", exc)
+                            st.warning(
+                                "Your message is below, but its copy could not be "
+                                "saved. Copy the text before you leave this page."
+                            )
+
+            if save_local:
+                if _save_draft_locally(draft):
+                    _flash("Draft saved on this computer.", slot="draft")
+                    _rerun()
+                st.error(
+                    "Your draft could not be saved. It is still open here. Check "
+                    "free space and access to the storage folder, then choose "
+                    "Save Local again."
+                )
+            _render_flash("draft")
 
             if st.session_state.get("current_wa_draft"):
                 st.info("WhatsApp Draft:")
@@ -2447,14 +2857,35 @@ def page_export():
     st.divider()
 
     if st.button("Export All Data (ZIP)", type="primary"):
+        # An older file must not pass for the result of this attempt.
+        st.session_state.export_zip = None
         with st.spinner("Creating export bundle..."):
             try:
                 zip_path = facade.export_all_data(st.session_state.storage)
                 st.session_state.export_zip = Path(zip_path).read_bytes()
+                st.session_state.export_created = datetime.now()
+                st.session_state.export_skipped = len(
+                    st.session_state.storage.export_skipped
+                )
                 st.success("Your export is ready to download.")
-            except Exception as e:
-                st.error(f"Export failed: {e}")
+            except Exception as exc:
+                _log_failure("Exporting all data", exc)
+                st.error(
+                    "The export could not be created. Check free space, access to the "
+                    "storage folder and database, and the original encryption key."
+                )
     if st.session_state.get("export_zip") is not None:
+        skipped = st.session_state.export_skipped
+        if skipped:
+            st.warning(
+                f"This export is incomplete: {skipped} "
+                f"file{'' if skipped == 1 else 's'} could not be read. README.txt "
+                "in the ZIP names them. They are unchanged in your storage folder."
+            )
+        st.caption(
+            f"Created {st.session_state.export_created:%Y-%m-%d %H:%M}. Later changes "
+            "are not in it; export again to include them."
+        )
         st.download_button(
             "Download all data (ZIP)",
             data=st.session_state.export_zip,
@@ -2479,11 +2910,13 @@ def page_export():
     )
     digest_limit = st.slider("Jobs in digest", 5, 25, 10)
     try:
-        digest_md = facade.digest_markdown(limit=digest_limit)
-        digest_feed = facade.digest_rss(limit=digest_limit)
-    except Exception as e:
+        cv = st.session_state.cv_profile
+        digest_md = facade.digest_markdown(limit=digest_limit, cv=cv)
+        digest_feed = facade.digest_rss(limit=digest_limit, cv=cv)
+    except Exception as exc:
+        _log_failure("Building the digest", exc)
         digest_md = digest_feed = None
-        st.error(f"Could not build digest: {e}")
+        st.error("The digest could not be built. Check database access.")
 
     if digest_md:
         st.markdown(digest_md)
@@ -2518,6 +2951,55 @@ def _due_label(card: dict) -> str:
     return f"due in {days}d"
 
 
+def _snooze(card: dict, days: int) -> None:
+    name = f"{card['title']} at {card['company']}"
+    result = _attempt("Snooze", facade.snooze_followup, card["application_id"], days)
+    if not result["ok"]:
+        _flash(
+            f"The reminder was not changed for {name}. {result['error']}",
+            "error",
+            "followups",
+        )
+    elif result["next_follow_up"] is None:
+        _flash(f"{name} no longer needs a follow-up.", "info", "followups")
+    else:
+        _flash(f"We'll remind you about {name} in {days} days.", slot="followups")
+
+
+def _change_status(card: dict, new_status: str, slot: str) -> None:
+    """Move one application and report the outcome beside the clicked control.
+
+    A callback, so it asks for the stage that was on the button when it was
+    clicked, even if another window has moved the application since.
+    """
+    name = f"{card['title']} at {card['company']}"
+    result = _attempt(
+        "Status change", facade.advance_application, card["application_id"], new_status
+    )
+    if result["ok"]:
+        _flash(f"{name} is now at {new_status.title()}.", slot=slot)
+    else:
+        _flash(
+            f"The status was not changed for {name}. {result['error']}", "error", slot
+        )
+
+
+def _save_notes(app_id: int) -> None:
+    """Write an edit before a click in the same rerun can navigate away.
+
+    The text stays pending until the write is confirmed, so neither a failure
+    nor a page change loses it.
+    """
+    pending = st.session_state.setdefault("pending_notes", {})
+    text = st.session_state[f"notes_{app_id}"]
+    result = _attempt("Saving notes", facade.set_application_notes, app_id, text)
+    if result["ok"]:
+        pending.pop(app_id, None)
+        _flash("Notes saved.", "caption", f"notes_{app_id}")
+    else:
+        pending[app_id] = {"text": text, "error": result["error"]}
+
+
 def _render_followups():
     """Reminder panel: the applications the candidate owes a nudge.
 
@@ -2526,12 +3008,13 @@ def _render_followups():
     """
     try:
         due = facade.due_followups()
-    except Exception as e:
-        st.error(f"Could not load follow-ups: {e}")
+    except Exception as exc:
+        _log_failure("Loading follow-ups", exc)
+        st.error("Follow-ups could not be loaded. Check database access.")
         return
 
     if not due:
-        st.success(
+        st.caption(
             "No follow-ups due. Applications you mark **Applied** get a "
             "reminder here after a week."
         )
@@ -2549,29 +3032,262 @@ def _render_followups():
             _render_apply_target(card.get("job_id"), "Open posting")
 
             c1, c2, c3 = st.columns(3)
-            if c1.button("Snooze 3d", key=f"snooze3_{app_id}"):
-                facade.snooze_followup(app_id, 3)
+            for column, days in ((c1, 3), (c2, 7)):
+                column.button(
+                    f"Snooze {days}d",
+                    key=f"snooze{days}_{app_id}",
+                    on_click=_snooze,
+                    args=(card, days),
+                )
+            c3.button(
+                "No reply — reject",
+                key=f"rej_{app_id}",
+                on_click=_change_status,
+                args=(card, "rejected", "followups"),
+            )
+
+
+def _track_job(job_id: int) -> None:
+    """Start tracking a job, or say where it is already tracked."""
+    cv_id = st.session_state.cv_id
+    result = _attempt("Adding a job", facade.add_to_pipeline, job_id, cv_id)
+    card = f"job_{job_id}"
+    if result["ok"]:
+        _flash("Added to pipeline (Saved).", slot=card)
+    elif result.get("application_id"):
+        with_cv = "" if cv_id is None else " with this CV"
+        _flash(
+            f"You already track this job{with_cv}: application "
+            f"#{result['application_id']} is {result['status']}. Its notes and dates "
+            "are under Application detail below.",
+            "warning",
+            card,
+        )
+    elif result["error"].startswith("blacklisted"):
+        # Blocked jobs are not listed, so there is no card to say it on.
+        _flash("This job was not added: you blocked its company.", "warning", "matches")
+    else:
+        _flash(f"This job was not added. {result['error']}", "warning", card)
+
+
+def _render_job_filters(sources: list[str]) -> None:
+    """The filter controls. Their values are read from session state."""
+    f1, f2, f3 = st.columns(3)
+    f1.text_input(
+        "Search text",
+        key="filter_query",
+        placeholder="python backend",
+        help="Finds jobs whose title, company or description contains every word. "
+        "It does not change the match score.",
+    )
+    f2.text_input(
+        "Location",
+        key="filter_location",
+        placeholder="Berlin",
+        help="Finds every word in the job's location. 'remote' also finds jobs "
+        "marked as remote.",
+    )
+    selected = st.session_state.filter_source
+    f3.selectbox(
+        "Source",
+        ["", *sorted({*sources, *([selected] if selected else [])})],
+        format_func=lambda name: facade.provider_label(name) or "Any source",
+        key="filter_source",
+    )
+
+    try:
+        status = facade.data_status()
+    except Exception:
+        status = {"visa_dataset_loaded": False, "semantic_embeddings": False}
+
+    with st.expander("More filters"):
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            st.slider(
+                "Minimum match score",
+                0,
+                100,
+                key="filter_min_score",
+                disabled=not st.session_state.cv_profile,
+                help="Needs an active CV, because scores compare a job with it.",
+            )
+            st.checkbox("Remote only", key="filter_remote")
+        with f2:
+            st.checkbox(
+                "Hide likely ghost jobs",
+                key="filter_ghosts",
+                help="Ghost jobs are stale or vague postings that may not really "
+                "be hiring. This hides the riskiest ones.",
+            )
+            # Only offer the visa filter when a real sponsor register is
+            # loaded. Without one we have no basis to say an employer does or
+            # does not sponsor, and guessing would be worse than not offering.
+            visa_loaded = status.get("visa_dataset_loaded", False)
+            st.checkbox(
+                "Visa sponsors only",
+                key="filter_visa",
+                disabled=not visa_loaded,
+                help=(
+                    f"{status.get('visa_employer_count', 0):,} employers loaded."
+                    if visa_loaded
+                    else "Off until a sponsor register is installed. To install "
+                    "the UK one, run `python -m scripts.fetch_datasets --uk`."
+                ),
+            )
+        with f3:
+            st.radio("Level", ["Any", "New grad", "Internship"], key="filter_level")
+
+        if not visa_loaded:
+            st.caption(
+                "Visa sponsorship is unknown for these jobs: it has to come from "
+                "an official register, and none is installed."
+            )
+        if not status.get("semantic_embeddings", False):
+            st.caption(
+                "Matching compares words, not meaning, so a job that uses other "
+                "terms for your skills can score lower than it should."
+            )
+
+
+def _render_score_status(cv: CVProfile | None, found: dict | None) -> None:
+    """At most one notice about scores, next to the action that fixes them."""
+    stale = found["stale_scores"] if found else 0
+    if cv is None:
+        if found and found["available"]:
+            st.info(
+                "No CV is active, so jobs are listed newest first without match "
+                "scores. Add or restore your CV in Onboarding to score them."
+            )
+        return
+    if stale:
+        jobs = "1 job has" if stale == 1 else f"{stale} jobs have"
+        hidden = (
+            " Your minimum match score keeps them hidden."
+            if st.session_state.filter_min_score
+            else ""
+        )
+        st.warning(
+            f"{jobs} no current match score: your CV, the posting or the scoring "
+            f"method changed.{hidden} Choose Re-score matches to update."
+        )
+    elif st.session_state.get("match_refresh_warning"):
+        st.warning(st.session_state.match_refresh_warning)
+    if st.button("Re-score matches"):
+        with st.spinner("Scoring jobs against your CV..."):
+            try:
+                facade.refresh_matches(cv)
+            except Exception as exc:
+                _log_failure("Re-scoring matches", exc)
+                st.error(
+                    "Matches could not be refreshed. Check database access and try again."
+                )
+            else:
+                st.session_state.match_refresh_warning = None
+                _flash("Matches refreshed.", slot="matches")
                 _rerun()
-            if c2.button("Snooze 7d", key=f"snooze7_{app_id}"):
-                facade.snooze_followup(app_id, 7)
-                _rerun()
-            if c3.button("No reply — reject", key=f"rej_{app_id}"):
-                res = facade.advance_application(app_id, "rejected")
-                if res["ok"]:
-                    _rerun()
-                else:
-                    st.warning(res["error"])
+
+
+def _render_job_matches() -> None:
+    """Stored jobs, best current match first, with filters."""
+    st.subheader("Top matches")
+    _render_flash("matches")
+
+    cv = st.session_state.cv_profile
+    chosen = {key: st.session_state[key] for key in _JOB_FILTERS}
+    found = None
+    try:
+        found = facade.search_jobs(
+            limit=st.session_state.jobs_shown,
+            min_score=float(chosen["filter_min_score"]) if cv else 0.0,
+            remote_only=chosen["filter_remote"],
+            max_ghost_score=0.6 if chosen["filter_ghosts"] else None,
+            new_grad_only=chosen["filter_level"] == "New grad",
+            internships_only=chosen["filter_level"] == "Internship",
+            sponsors_visa_only=chosen["filter_visa"],
+            cv=cv,
+            query=chosen["filter_query"],
+            location=chosen["filter_location"],
+            source=chosen["filter_source"],
+        )
+    except Exception as exc:
+        _log_failure("Loading jobs", exc)
+
+    _render_score_status(cv, found)
+    _render_job_filters(found["sources"] if found else [])
+    if chosen != _JOB_FILTERS:
+        st.button("Clear filters", on_click=_clear_job_filters)
+
+    if found is None:
+        st.error(
+            "Jobs could not be loaded. Check database access, then reload the page."
+        )
+        return
+    if not found["available"]:
+        st.info("No jobs saved yet. Find some in Job Discovery.")
+        return
+    if not found["total"]:
+        st.info(
+            "No saved job matches these filters. Change them, or choose Clear filters."
+        )
+    st.caption(
+        f"Showing {len(found['jobs'])} of {found['total']} matching "
+        f"job{'' if found['total'] == 1 else 's'} ({found['available']} saved)"
+    )
+    for job in found["jobs"]:
+        outdated = cv is not None and job["score_stale"]
+        if job["score"] is not None:
+            score = f"{job['score']:.0f}%"
+        else:
+            score = "needs re-score" if outdated else "unscored"
+        with st.expander(f"[{score}] {job['title']} - {job['company']}"):
+            facts = job_chips(job)
+            if facts:
+                st.write(" · ".join(facts))
+            if job.get("source"):
+                st.caption(f"Source: {facade.provider_label(job['source'])}")
+            if job.get("attribution"):
+                st.caption(job["attribution"])
+            if job.get("glassdoor_rating"):
+                st.caption(f"Glassdoor {job['glassdoor_rating']}")
+            for risk in risk_notes(job):
+                st.warning(risk)
+
+            if outdated:
+                st.caption(f"No current score. {job['score_stale_reason']}")
+            if job["match_note"]:
+                st.caption(job["match_note"])
+            if job["matched"]:
+                st.success("Matched: " + ", ".join(job["matched"][:12]))
+            if job["missing"]:
+                st.warning("Missing: " + ", ".join(job["missing"][:12]))
+            _render_apply_target(job["id"], "View posting")
+            st.button(
+                "Add to pipeline",
+                key=f"track_{job['id']}",
+                on_click=_track_job,
+                args=(job["id"],),
+            )
+            _render_flash(f"job_{job['id']}")
+            st.button(
+                "Prepare application",
+                key=f"prepare_{job['id']}",
+                on_click=_prepare_application,
+                args=(job["id"],),
+            )
+
+    if len(found["jobs"]) < found["total"]:
+        st.button("Show more", on_click=_show_more_jobs)
 
 
 def page_pipeline():
     """Pipeline screen - API-first ingestion, scored matches, and tracking."""
     st.title("Pipeline")
     st.markdown(
-        "Pull jobs directly from company ATS APIs, see explainable match "
-        "scores against your CV, and track applications through the funnel."
+        "See how well each job fits your CV, prepare applications and track them."
     )
 
     st.subheader("Follow-ups")
+    _render_flash("followups")
     _render_followups()
     st.divider()
 
@@ -2583,10 +3299,17 @@ def page_pipeline():
         with col1:
             slug = st.text_input(
                 "Board slug",
-                placeholder="the company's board name on the ATS you pick",
+                placeholder="e.g. stripe",
+                help="The company's name in its jobs page link, such as stripe in "
+                "boards.greenhouse.io/stripe.",
             )
         with col2:
-            ats_type = st.selectbox("ATS", facade.ats_providers())
+            ats_type = st.selectbox(
+                "ATS",
+                facade.ats_providers(),
+                help="Applicant tracking system: the hiring software that runs the "
+                "company's jobs page. It is usually visible in the link.",
+            )
         with col3:
             company = st.text_input("Company name", placeholder="Display name")
 
@@ -2614,153 +3337,35 @@ def page_pipeline():
                         ats_type, slug, company, **import_options
                     )
                     if result.errors:
-                        st.error(f"Ingestion error: {result.errors[0]}")
+                        st.error(discovery_problem(result.errors[0]))
                     else:
                         st.success(
                             f"Fetched {result.fetched}, stored {result.upserted} jobs."
                         )
-                        if st.session_state.cv_profile:
-                            facade.refresh_matches(st.session_state.cv_profile)
+                        _score_imported_jobs()
                     for warning in getattr(result, "warnings", []):
                         st.warning(warning)
-                except Exception as e:
-                    st.error(f"Ingestion failed: {e}")
-
-    if st.session_state.cv_profile and st.button("Re-score matches"):
-        with st.spinner("Dedup + score against your CV..."):
-            try:
-                facade.refresh_matches(st.session_state.cv_profile)
-                st.session_state.match_refresh_warning = None
-                st.success("Matches refreshed.")
-                _rerun()
-            except Exception:
-                st.error(
-                    "Matches could not be refreshed. Check database access and try again."
-                )
+                except Exception as exc:
+                    _log_failure("Importing a job board", exc)
+                    st.error(
+                        "The jobs could not be saved. Check database access, then "
+                        "import again."
+                    )
 
     st.divider()
-
-    # --- Scored matches, with filters --- #
-    st.subheader("Top matches")
-
-    try:
-        status = facade.data_status()
-    except Exception:
-        status = {"visa_dataset_loaded": False, "semantic_embeddings": False}
-
-    with st.expander("Filters"):
-        f1, f2, f3 = st.columns(3)
-        with f1:
-            min_score = st.slider("Minimum match score", 0, 100, 0)
-            remote_only = st.checkbox("Remote only")
-        with f2:
-            hide_ghosts = st.checkbox(
-                "Hide likely ghost jobs",
-                help="Excludes stale/vague postings scoring above 0.6 ghost risk.",
-            )
-            # Only offer the visa filter when a real sponsor register is
-            # loaded. Without one we have no basis to say an employer does or
-            # does not sponsor, and guessing would be worse than not offering.
-            visa_loaded = status.get("visa_dataset_loaded", False)
-            sponsors_visa_only = st.checkbox(
-                "Visa sponsors only",
-                disabled=not visa_loaded,
-                help=(
-                    f"{status.get('visa_employer_count', 0):,} employers loaded."
-                    if visa_loaded
-                    else "No sponsor register loaded. Run "
-                    "`python -m scripts.fetch_datasets --uk` to enable."
-                ),
-            )
-        with f3:
-            level = st.radio(
-                "Level", ["Any", "New grad", "Internship"], horizontal=False
-            )
-
-        if not visa_loaded:
-            st.caption(
-                "Sponsorship and employer-signal data are not bundled — they "
-                "are facts about real companies, so nothing is shipped as "
-                "placeholder. See `core/enrichment/data/README.md`."
-            )
-        if not status.get("semantic_embeddings", False):
-            st.caption(
-                "Matching is using the offline lexical embedder. For semantic "
-                "matching install `sentence-transformers`."
-            )
-
-    try:
-        jobs = facade.top_jobs(
-            limit=25,
-            min_score=float(min_score),
-            remote_only=remote_only,
-            max_ghost_score=0.6 if hide_ghosts else None,
-            new_grad_only=(level == "New grad"),
-            internships_only=(level == "Internship"),
-            sponsors_visa_only=sponsors_visa_only,
-        )
-    except Exception as e:
-        jobs = []
-        st.error(f"Could not load jobs: {e}")
-
-    if not jobs:
-        st.info("No jobs match. Ingest more above, or relax the filters.")
-    for job in jobs:
-        score = f"{job['score']:.0f}%" if job["score"] is not None else "unscored"
-        with st.expander(f"[{score}] {job['title']} - {job['company']}"):
-            st.write(f"**Location:** {job['location'] or 'N/A'}")
-            if job.get("source"):
-                st.caption(f"Source: {job['source']}")
-            if job.get("attribution"):
-                st.caption(job["attribution"])
-            if job["salary_min"]:
-                st.write(f"**Salary:** {int(job['salary_min']):,}+")
-
-            # Company + risk signals from enrichment.
-            signals = []
-            if job.get("sponsors_visa"):
-                signals.append("Visa sponsor")
-            if job.get("glassdoor_rating"):
-                signals.append(f"Glassdoor {job['glassdoor_rating']}")
-            if job.get("had_layoffs"):
-                signals.append("Recent layoffs")
-            if signals:
-                st.caption(" · ".join(signals))
-            if job.get("ghost_score") and job["ghost_score"] > 0.6:
-                st.warning(
-                    f"Possible ghost job (risk {job['ghost_score']:.0%}) - "
-                    "stale or vague posting."
-                )
-
-            if job["matched"]:
-                st.success("Matched: " + ", ".join(job["matched"][:12]))
-            if job["missing"]:
-                st.warning("Missing: " + ", ".join(job["missing"][:12]))
-            _render_apply_target(job["id"], "View posting")
-            if st.button("Add to pipeline", key=f"track_{job['id']}"):
-                res = facade.add_to_pipeline(job["id"], st.session_state.cv_id)
-                if res["ok"]:
-                    st.success("Added to pipeline (Saved).")
-                    _rerun()
-                else:
-                    st.warning(res["error"])
-            st.button(
-                "Prepare application",
-                key=f"prepare_{job['id']}",
-                on_click=_prepare_application,
-                args=(job["id"],),
-            )
-
+    _render_job_matches()
     st.divider()
 
     # --- Kanban board + funnel --- #
     st.subheader("Application board")
+    _render_flash("board")
     try:
         board = facade.pipeline_board()
         f = facade.funnel()
-    except Exception as e:
-        board, f = {}, None
-        st.error(f"Could not load board: {e}")
+    except Exception as exc:
+        _log_failure("Loading the application board", exc)
+        board, f = None, None
+        st.error("Your applications could not be loaded. Check database access.")
 
     statuses = [
         "saved",
@@ -2777,7 +3382,9 @@ def page_pipeline():
         "screening": "interview",
         "interview": "offer",
     }
-    if not any(board.get(s) for s in statuses):
+    if board is None:
+        return
+    if not any(board.values()):
         st.info(
             "No applications yet. Add a job from **Top matches** above to "
             "start tracking it."
@@ -2797,15 +3404,13 @@ def page_pipeline():
                 st.caption(f"{card['title']}{flag}")
                 st.caption(f"_{card['company']}_")
                 if status in next_status:
-                    if st.button(
-                        next_status[status][:9],
+                    st.button(
+                        f"Move to {next_status[status].title()}",
                         key=f"adv_{card['application_id']}",
                         use_container_width=True,
-                    ):
-                        facade.advance_application(
-                            card["application_id"], next_status[status]
-                        )
-                        _rerun()
+                        on_click=_change_status,
+                        args=(card, next_status[status], "board"),
+                    )
 
     withdrawn = board.get("withdrawn", [])
     if withdrawn:
@@ -2850,9 +3455,12 @@ def _render_application_detail(board: dict, statuses: list):
         return
 
     st.markdown("**Application detail**")
+    _render_flash("detail")
     cards_by_id = {
         card["application_id"]: (status, card) for status, card in everything
     }
+    if st.session_state.get("application_detail") not in cards_by_id:
+        st.session_state.application_detail = next(iter(cards_by_id))
     choice = st.selectbox(
         "Application",
         list(cards_by_id),
@@ -2860,6 +3468,7 @@ def _render_application_detail(board: dict, statuses: list):
             f"{cards_by_id[app_id][1]['title']} — {cards_by_id[app_id][1]['company']} "
             f"({cards_by_id[app_id][0]}) · #{app_id}"
         ),
+        key="application_detail",
         label_visibility="collapsed",
     )
     status, card = cards_by_id[choice]
@@ -2875,15 +3484,43 @@ def _render_application_detail(board: dict, statuses: list):
             )
         else:
             st.caption("Not applied yet.")
-        notes = st.text_area(
+        notes_key = f"notes_{app_id}"
+        pending = st.session_state.get("pending_notes", {})
+        if notes_key not in st.session_state:
+            st.session_state[notes_key] = (
+                pending[app_id]["text"]
+                if app_id in pending
+                else card.get("notes") or ""
+            )
+        st.text_area(
             "Notes",
-            value=card.get("notes", ""),
-            key=f"notes_{app_id}",
+            key=notes_key,
+            on_change=_save_notes,
+            args=(app_id,),
             placeholder="Recruiter name, referral, interview date...",
         )
-        if notes != card.get("notes", ""):
-            facade.set_application_notes(app_id, notes)
-            st.caption("Notes saved.")
+        _render_flash(notes_key)
+        if app_id in pending:
+            st.error(
+                "These notes are not saved. They stay here until you refresh or "
+                f"close this page. {pending[app_id]['error']}"
+            )
+            st.button(
+                "Save notes again",
+                key=f"retry_{notes_key}",
+                on_click=_save_notes,
+                args=(app_id,),
+            )
+        waiting = [
+            f"{cards_by_id[other][1]['title']} — {cards_by_id[other][1]['company']}"
+            for other in pending
+            if other != app_id and other in cards_by_id
+        ]
+        if waiting:
+            st.warning(
+                "Notes are not saved for: " + ", ".join(waiting) + ". Choose that "
+                "application above to save them again."
+            )
 
     with right:
         if card.get("job_id"):
@@ -2901,43 +3538,45 @@ def _render_application_detail(board: dict, statuses: list):
             "interview": "offer",
         }
         if status in next_status:
-            if st.button(
-                f"Move to {next_status[status]}",
+            st.button(
+                f"Move to {next_status[status].title()}",
                 key=f"detail_adv_{app_id}",
                 type="primary",
                 use_container_width=True,
-            ):
-                facade.advance_application(app_id, next_status[status])
-                _rerun()
+                on_click=_change_status,
+                args=(card, next_status[status], "detail"),
+            )
         # Every active state can also end badly. Without this the board only
         # models the happy path and dead applications sit in "applied"
         # forever, skewing the funnel and nagging with stale reminders.
         if status not in ("rejected", "withdrawn"):
-            if st.button(
-                "Mark rejected", key=f"detail_rej_{app_id}", use_container_width=True
+            for label, key, outcome in (
+                ("Mark rejected", "rej", "rejected"),
+                ("Withdraw", "wd", "withdrawn"),
             ):
-                res = facade.advance_application(app_id, "rejected")
-                if res["ok"]:
-                    _rerun()
-                else:
-                    st.warning(res["error"])
-            if st.button(
-                "Withdraw", key=f"detail_wd_{app_id}", use_container_width=True
-            ):
-                res = facade.advance_application(app_id, "withdrawn")
-                if res["ok"]:
-                    _rerun()
-                else:
-                    st.warning(res["error"])
+                st.button(
+                    label,
+                    key=f"detail_{key}_{app_id}",
+                    use_container_width=True,
+                    on_click=_change_status,
+                    args=(card, outcome, "detail"),
+                )
 
 
 # Router
 render_sidebar()
-for notice_key in ("match_refresh_warning", "job_save_notice"):
-    if st.session_state.get(notice_key):
-        st.warning(st.session_state[notice_key])
-if st.session_state.get("prepare_job_error"):
-    st.error(st.session_state.prepare_job_error)
+# Pipeline shows it beside the button that fixes it.
+if st.session_state.get("match_refresh_warning") and st.session_state.page != (
+    "pipeline"
+):
+    st.warning(st.session_state.match_refresh_warning)
+_render_flash()
+if st.session_state.get("pending_notes") and st.session_state.page != "pipeline":
+    st.warning(
+        "Some application notes are not saved. Open Pipeline and choose the "
+        "application under Application detail to save them again before you "
+        "refresh or close this page."
+    )
 
 if st.session_state.get("page") == "onboarding":
     page_onboarding()
@@ -2952,6 +3591,8 @@ elif st.session_state.get("page") == "draft":
 elif st.session_state.get("page") == "export":
     page_export()
 
+# A slot the chosen page does not have must not show up on a later visit.
+st.session_state.flash = []
 _persist_workspace()
 _render_workspace_notices()
 

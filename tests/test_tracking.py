@@ -187,6 +187,58 @@ def test_snooze_followup(session):
     assert app.next_follow_up_at - before == timedelta(days=3)
 
 
+@pytest.mark.parametrize("aware", [True, False])
+def test_snoozing_an_overdue_reminder_counts_from_now(session, monkeypatch, aware):
+    """Issue #69: ten days late plus "Snooze 3d" used to stay seven days late."""
+    now = datetime(2026, 10, 19, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr("core.tracking.utc_now", lambda: now)
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    svc.transition(app, ApplicationStatus.APPLIED)
+    overdue = now - timedelta(days=10)
+    # Rows written before ADR 0008 and in-memory callers may still be naive UTC.
+    app.next_follow_up_at = overdue if aware else overdue.replace(tzinfo=None)
+    svc.snooze_followup(app, days=3)
+    session.commit()
+    session.refresh(app)
+    assert app.next_follow_up_at == now + timedelta(days=3)
+    assert svc.due_followups() == []
+
+
+def test_snooze_compares_instants_not_wall_clocks(session, monkeypatch):
+    """14:00+05:30 is 08:30 UTC: past, although its clock reads later than now."""
+    now = datetime(2026, 10, 19, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr("core.tracking.utc_now", lambda: now)
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    app.next_follow_up_at = datetime(
+        2026, 10, 19, 14, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))
+    )
+    svc.snooze_followup(app, days=1)
+    assert app.next_follow_up_at == now + timedelta(days=1)
+
+
+def test_snooze_without_a_reminder_starts_from_now(session, monkeypatch):
+    now = datetime(2026, 10, 19, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr("core.tracking.utc_now", lambda: now)
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    assert app.next_follow_up_at is None
+    svc.snooze_followup(app, days=7)
+    assert app.next_follow_up_at == now + timedelta(days=7)
+
+
+@pytest.mark.parametrize("days", [0, -3, 366, 10**12, True, 1.5, "3", None])
+def test_snooze_rejects_invalid_day_counts_without_changing_the_reminder(session, days):
+    svc = TrackingService(session)
+    app = svc.create_application(_job(session))
+    svc.transition(app, ApplicationStatus.APPLIED)
+    before = app.next_follow_up_at
+    with pytest.raises(ValueError, match="1 to 365"):
+        svc.snooze_followup(app, days=days)
+    assert app.next_follow_up_at == before
+
+
 def test_board_groups_by_status(session):
     svc = TrackingService(session)
     a = svc.create_application(_job(session, title="A", sid="1", loc="NYC"))

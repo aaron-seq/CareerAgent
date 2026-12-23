@@ -31,6 +31,8 @@ class LocalStorage:
         self.storage_dir = (
             storage_dir or os.getenv("STORAGE_PATH") or "careeragent_data"
         )
+        #: Files the last export could not read and therefore left out.
+        self.export_skipped: list[str] = []
         self._ensure_directories()
 
     def _ensure_directories(self):
@@ -141,6 +143,7 @@ class LocalStorage:
         """
         entries: dict[str, str] = {}
         skipped: list[str] = []
+        self.export_skipped = skipped
         decrypted = False
         undecryptable: InvalidToken | None = None
         # Job postings saved before saves were idempotent can exist several

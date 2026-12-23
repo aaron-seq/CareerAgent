@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlmodel import col, select
 
 from .alerting import Digest, build_digest
@@ -81,7 +81,14 @@ from .normalize import (
     normalize_company_name,
     utc_now,
 )
-from .outreach import ComplianceConfig, LIARecord, OutreachService, SendDecision
+from .outreach import (
+    ComplianceConfig,
+    LIARecord,
+    OutreachService,
+    SendDecision,
+    verify_email,
+)
+from .presentation import application_details_problem
 from .resume import generate_cover_letter as _generate_cover_letter
 from .resume import lint as ats_lint
 from .resume import (
@@ -98,6 +105,7 @@ from .storage import LocalStorage
 from .tracking import (
     BlacklistedCompanyError,
     DuplicateApplicationError,
+    InvalidTransition,
     TrackingService,
     follow_up_applies,
 )
@@ -253,11 +261,6 @@ def restore_workspace(storage: LocalStorage) -> dict[str, Any] | None:
         },
         "page": snapshot.page,
     }
-    if cv is not None:
-        state["match_refresh_warning"] = (
-            "Your saved CV is restored. Choose Re-score matches in Pipeline before relying "
-            "on scores; saved job scores may have been calculated for another CV."
-        )
     if snapshot.preferences is not None:
         state["preferences"] = snapshot.preferences.model_dump()
     return {"state": state, "notices": list(dict.fromkeys(notices))}
@@ -287,16 +290,22 @@ def load_cv(cv_id: int) -> Optional[CVProfile]:
         return CVRepository(session).get(cv_id)
 
 
-def saved_cv_profiles(limit: int = 20) -> list[dict[str, Any]]:
-    """List recent local profiles without decrypting their candidate payloads."""
+def saved_cv_profiles(limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+    """One page of local profiles, newest first, without decrypting any CV.
+
+    Pages are stable: equal save times fall back to the row id.
+    """
     if not 1 <= limit <= 100:
         raise ValueError("Profile limit must be between 1 and 100.")
+    if offset < 0:
+        raise ValueError("Profile offset must not be negative.")
     init_persistence()
     with get_session() as session:
         rows = session.exec(
             select(CVProfileRow.id, CVProfileRow.name, CVProfileRow.created_at)
             .where(col(CVProfileRow.payload).is_not(None))
             .order_by(col(CVProfileRow.created_at).desc(), col(CVProfileRow.id).desc())
+            .offset(offset)
             .limit(limit)
         ).all()
         # ``saved_label`` is for people; ``created_at`` stays ISO for machines.
@@ -309,6 +318,17 @@ def saved_cv_profiles(limit: int = 20) -> list[dict[str, Any]]:
             }
             for cv_id, name, created_at in rows
         ]
+
+
+def saved_cv_count() -> int:
+    """How many saved CVs :func:`saved_cv_profiles` can page through."""
+    init_persistence()
+    with get_session() as session:
+        return session.exec(
+            select(func.count())
+            .select_from(CVProfileRow)
+            .where(col(CVProfileRow.payload).is_not(None))
+        ).one()
 
 
 def save_candidate_profile(
@@ -368,9 +388,7 @@ def profile_completeness(
 
 
 def _validation_message(exc: ValidationError) -> str:
-    return "; ".join(
-        f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
-    )
+    return application_details_problem(exc.errors())
 
 
 def job_for_drafting(job_id: int) -> Optional[JobPosting]:
@@ -457,9 +475,29 @@ _KEYWORD_PARAM = {
 }
 
 
+_PROVIDER_LABELS = {
+    "remotive": "Remotive",
+    "arbeitnow": "Arbeitnow",
+    "jobicy": "Jobicy",
+    "remoteok": "RemoteOK",
+    "himalayas": "Himalayas",
+    "themuse": "The Muse",
+    "adzuna": "Adzuna (needs a free API key)",
+}
+
+
 def aggregator_providers() -> list[str]:
-    """Every aggregator/board provider ``ingest_aggregator`` accepts."""
-    return sorted({*_KEYLESS_AGGREGATORS, "themuse", "adzuna"})
+    """Every aggregator/board provider ``ingest_aggregator`` accepts.
+
+    The first entry is what a new user searches by default, so boards that
+    work without setup come first and Adzuna, which requires a key, last.
+    """
+    return [*_KEYLESS_AGGREGATORS, "themuse", "adzuna"]
+
+
+def provider_label(provider: str) -> str:
+    """The board's own name for a provider id, or the id if it has none."""
+    return _PROVIDER_LABELS.get(provider.lower(), provider)
 
 
 def aggregator_supports_keywords(provider: str) -> bool:
@@ -721,7 +759,7 @@ def add_to_pipeline(job_id: int, cv_profile_id: int | None = None) -> dict[str, 
     with get_session() as session:
         job = JobRepository(session).get(job_id)
         if job is None:
-            return {"ok": False, "error": "job not found"}
+            return {"ok": False, "error": "This posting is no longer available."}
         try:
             app = TrackingService(session).create_application(job, cv_profile_id)
             return {"ok": True, "application_id": app.id, "status": app.status.value}
@@ -736,18 +774,37 @@ def add_to_pipeline(job_id: int, cv_profile_id: int | None = None) -> dict[str, 
             return {"ok": False, "error": f"blacklisted: {exc}"}
 
 
+#: ``error`` strings from tracking writes are shown to people as they are.
+_APPLICATION_GONE = "This application is no longer in your pipeline."
+
+
 def advance_application(application_id: int, new_status: str) -> dict[str, Any]:
+    """Move an application to another stage, or say which stage it is really at.
+
+    A database failure raises after its transaction is rolled back; the
+    stored status is unchanged either way.
+    """
     from .db.tables import ApplicationRow
 
+    try:
+        target = ApplicationStatus(new_status)
+    except ValueError:
+        return {"ok": False, "error": "Choose one of the listed stages."}
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
+            return {"ok": False, "error": _APPLICATION_GONE}
         try:
-            TrackingService(session).transition(app, ApplicationStatus(new_status))
-            return {"ok": True, "status": new_status}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            TrackingService(session).transition(app, target)
+        except InvalidTransition:
+            return {
+                "ok": False,
+                "error": (
+                    f"It is at {app.status.value.title()}, which cannot move to "
+                    f"{target.value.title()}."
+                ),
+            }
+        return {"ok": True, "status": target.value}
 
 
 def _application_card(app, job, as_of: datetime) -> dict[str, Any]:
@@ -818,14 +875,20 @@ def due_followups() -> list[dict[str, Any]]:
 
 
 def snooze_followup(application_id: int, days: int) -> dict[str, Any]:
-    """Push an application's follow-up date out by ``days``."""
+    """Push an application's follow-up ``days`` out, never into the past.
+
+    ``next_follow_up`` is ``None`` when the stage takes no reminder.
+    """
     from .db.tables import ApplicationRow
 
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
-        TrackingService(session).snooze_followup(app, days)
+            return {"ok": False, "error": _APPLICATION_GONE}
+        try:
+            TrackingService(session).snooze_followup(app, days)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         return {
             "ok": True,
             "next_follow_up": app.next_follow_up_at.isoformat()
@@ -841,7 +904,7 @@ def set_application_notes(application_id: int, notes: str) -> dict[str, Any]:
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
-            return {"ok": False, "error": "application not found"}
+            return {"ok": False, "error": _APPLICATION_GONE}
         app.notes = notes
         app.updated_at = utc_now()
         session.add(app)
@@ -889,6 +952,8 @@ def export_all_data(storage: LocalStorage) -> str:
             applications.append(
                 {
                     "application_id": app.id,
+                    # Same id as cv_profiles/saved_cv_<id>.json; null if none.
+                    "cv_profile_id": app.cv_profile_id,
                     "title": job.title if job else None,
                     "company": job.company_name if job else None,
                     "location": job.location if job else None,
@@ -1080,6 +1145,13 @@ def create_gmail_draft(
 
 
 def record_opt_out(email: str) -> None:
+    """Block all later outreach to an address. Raises ``ValueError`` for a typo.
+
+    Only a keyed hash is stored, so a mistyped address could never be noticed.
+    """
+    email = email.strip()
+    if not verify_email(email, resolver=lambda _: None, require_mx=False).syntax_ok:
+        raise ValueError("Enter a valid email address, such as name@company.com.")
     with get_session() as session:
         OutreachService(
             session,

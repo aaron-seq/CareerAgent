@@ -68,3 +68,25 @@ def test_manual_job_save_updates_existing_posting_and_bridges_pipeline(temp_db, 
     assert len(cards) == 1
     assert cards[0]["source"] == "manual"
     assert facade.add_to_pipeline(job_id)["ok"]
+
+
+def test_older_saved_profiles_are_reachable_in_a_stable_order(temp_db, monkeypatch):
+    """Issue #72: everything past the newest 20 was unreachable."""
+    ids = [facade.persist_cv(CVProfile(name=f"CV {i}")) for i in range(45)]
+    with get_session() as session:
+        for cv_id in ids:  # one shared timestamp leaves the id as the tie-break
+            session.get(CVProfileRow, cv_id).created_at = datetime(2026, 10, 16)
+        session.add(CVProfileRow(name="Row without a CV"))
+    # Listing names must not open anyone's CV.
+    monkeypatch.setattr(
+        "core.db.crypto.decrypt",
+        lambda _: pytest.fail("Listing decrypted a candidate payload"),
+    )
+    pages = [facade.saved_cv_profiles(offset=offset) for offset in (0, 20, 40, 60)]
+    assert [len(page) for page in pages] == [20, 20, 5, 0]
+    assert [item["id"] for page in pages for item in page] == ids[::-1]
+    assert facade.saved_cv_count() == 45
+    with pytest.raises(ValueError, match="offset"):
+        facade.saved_cv_profiles(offset=-1)
+    with pytest.raises(pytest.fail.Exception, match="decrypted"):
+        facade.load_cv(ids[0])  # the guard above does see a real decryption
