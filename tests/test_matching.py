@@ -18,6 +18,7 @@ from core.matching import (
 )
 from core.matching.embeddings import tokenize
 from core.models import CVProfile, Experience, JobPosting, Project
+from core.normalize import compute_dedup_key
 
 # --------------------------------------------------------------------------- #
 # Embeddings
@@ -274,6 +275,42 @@ def test_a_vague_location_never_joins_two_different_places(locations):
         kept = {n: mapping.get(n, n) for n in (1, 2, 3)}
         first, last = (order.index(locations[i]) + 1 for i in (0, 2))
         assert kept[first] != kept[last]
+
+
+def _posted(*jobs: tuple[str, str]) -> list[DedupItem]:
+    return [
+        DedupItem(n, title, company, "Remote", compute_dedup_key(title, company))
+        for n, (title, company) in enumerate(jobs, start=1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("C++ Developer", "C# Developer"),
+        ("C Developer", "C++ Developer"),
+        # Long enough that one sign is a small part of the whole title.
+        (
+            "Senior Embedded Software Engineer, C",
+            "Senior Embedded Software Engineer, C#",
+        ),
+        ("Senior Backend Engineer C++ Platform", "Senior Backend Engineer C# Platform"),
+        ("営業", "開発"),
+        # One character is another job here, however long the rest is.
+        ("東京本社シニアソフトウェア営業部長", "東京本社シニアソフトウェア営業課長"),
+        ("Engineer (営業)", "Engineer (開発)"),
+    ],
+)
+def test_other_languages_and_scripts_are_not_duplicates(first, second):
+    assert compute_duplicates(_posted((first, "Acme"), (second, "Acme"))) == {}
+    assert compute_duplicates(_posted((first, "Acme"), (first, "Acme"))) == {2: 1}
+
+
+def test_employers_in_another_script_are_not_one_employer():
+    jobs = _posted(
+        ("Engineer", "トヨタ"), ("Engineer", "ソニー"), ("Engineer", "ソニー")
+    )
+    assert compute_duplicates(jobs) == {3: 2}
 
 
 # --------------------------------------------------------------------------- #
