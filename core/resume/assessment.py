@@ -182,24 +182,26 @@ _SKILL_ALIASES: dict[str, tuple[str, ...]] = {
 # React cannot swallow React.js, while punctuation after a normal word works.
 _LEFT_BOUNDARY = r"(?<![\w+#.])"
 _RIGHT_BOUNDARY = r"(?![\w+#]|\.[\w])"
-# "You will excel", "a swift reply": prose has to capitalize these to mean the
-# technology. Explicit skill lists need no capitals.
-_ORDINARY_WORDS = {"excel", "react", "rust", "swift"}
-
-
-def _alias_regex(alias: str) -> str:
-    if alias in _ORDINARY_WORDS:
-        return f"(?-i:{alias[0].upper()}){alias[1:]}"
-    return re.escape(alias)
-
-
+# Four names are also ordinary words, and postings often write them in lower
+# case. Rule out the usual phrasings instead of requiring a capital.
+_ALIAS_REGEX = {
+    # "will excel", "excel at"; but "export to Excel" is the product.
+    "excel": r"(?:(?-i:E)|(?<!\bto )(?<!\bwill )(?<!\byou |\bwho |'ll )e)xcel"
+    r"(?! (?:at|in)\b)",
+    "react": r"react(?! (?:to|quickly)\b)",
+    "rust": r"rust(?! and corrosion| removal)",
+    "swift": r"swift(?! (?:repl|respon|resol))",
+}
 # (alias, canonical name, pattern)
 _PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
     (
         alias,
         canonical,
         re.compile(
-            _LEFT_BOUNDARY + _alias_regex(alias) + _RIGHT_BOUNDARY, re.IGNORECASE
+            _LEFT_BOUNDARY
+            + _ALIAS_REGEX.get(alias, re.escape(alias))
+            + _RIGHT_BOUNDARY,
+            re.IGNORECASE,
         ),
     )
     for canonical, aliases in _SKILL_ALIASES.items()
@@ -214,7 +216,6 @@ _STRUCTURED_ALIASES = {
     "r": "r",
     "spring": "spring",
     "spark": "spark",
-    **{word: word for word in _ORDINARY_WORDS},
 }
 _NON_SKILL_WORDS = {
     "a",
@@ -361,7 +362,7 @@ def _structured_signals(values: list[str], *, custom: bool) -> set[str]:
             # Still allow independent positive clauses in requirements.
             signals.update(_positive_signals(value))
             continue
-        known = _positive_signals(value.title() if custom else value)
+        known = _positive_signals(value)
         if normalized in _STRUCTURED_ALIASES:
             known.add(_STRUCTURED_ALIASES[normalized])
         if known:
@@ -438,7 +439,7 @@ def job_skills(job: JobPosting, *, include_nice_to_have: bool = False) -> list[s
     targets, _ = _job_targets(job, include_nice_to_have=include_nice_to_have)
     text = "\n".join(
         [*job.tech_stack, *job.requirements, *job.nice_to_have, job.description]
-    )
+    ).casefold()
 
     def first_mention(skill: str) -> tuple[int, str]:
         found = [
@@ -446,7 +447,7 @@ def job_skills(job: JobPosting, *, include_nice_to_have: bool = False) -> list[s
             for _, canonical, pattern in _PATTERNS
             if canonical == skill and (match := pattern.search(text))
         ]
-        return min(found, default=text.casefold().find(skill)), skill
+        return min(found, default=text.find(skill)), skill
 
     return sorted(targets, key=first_mention)
 

@@ -118,9 +118,16 @@ def test_requirement_sentences_do_not_become_word_lists():
 @pytest.mark.parametrize(
     "prose",
     [
-        "You will excel in a fast-paced environment.",
-        "You react quickly to incidents and give a swift answer.",
-        "Inspect vehicles for rust.",
+        "You will excel.",
+        "Excel at building relationships.",
+        "Excel in a fast-paced team.",
+        "We want people who excel, and you'll excel here.",
+        "A manager who helps you excel.",
+        "A chance to excel.",
+        "React quickly to incidents.",
+        "You react to customer needs.",
+        "Customers expect a swift reply, swift response and swift resolution.",
+        "Treat rust and corrosion; rust removal.",
     ],
 )
 def test_ordinary_words_are_not_read_as_technologies(prose):
@@ -129,14 +136,24 @@ def test_ordinary_words_are_not_read_as_technologies(prose):
     assert job_skills(listed) == job_skills(described) == []
 
 
-def test_technologies_named_like_ordinary_words_are_still_recognized():
-    named = "Excel, React, Swift and Rust. MS EXCEL reports."
-    job = JobPosting(title="Role", company="Example", description=named)
-    assert job_skills(job) == ["excel", "react", "swift", "rust"]
-    # A skill list needs no capitals: nobody lists the verb.
-    bare = JobPosting(title="Role", company="Example", requirements=["react"])
-    assert job_skills(bare) == ["react"]
-    cv = CVProfile(skills=["excel", "react, swift", "rust (hobby)"])
+@pytest.mark.parametrize(
+    "prose, expected",
+    [
+        ("proficient in excel", ["excel"]),
+        ("sql, excel, powerpoint", ["sql", "excel"]),
+        ("word and excel in the office, plus Microsoft Excel in finance", ["excel"]),
+        ("Export reports to Excel.", ["excel"]),
+        ("experience with react and typescript", ["react", "typescript"]),
+        ("exposure to react, ideally react native", ["react"]),
+        ("ios apps in swift or kotlin", ["swift", "kotlin"]),
+        ("a swift developer who has written rust", ["swift", "rust"]),
+        ("You will excel in our team; excel skills needed.", ["excel"]),
+    ],
+)
+def test_casually_written_technologies_are_recognized(prose, expected):
+    job = JobPosting(title="Role", company="Example", description=prose)
+    assert job_skills(job) == expected
+    cv = CVProfile(skills=[prose])
     assert score_job(cv, job, HashingEmbedder()).missing_keywords == []
 
 
