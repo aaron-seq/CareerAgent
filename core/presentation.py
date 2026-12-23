@@ -185,6 +185,15 @@ def application_details_problem(errors: Iterable[Mapping[str, Any]]) -> str:
     return " ".join(dict.fromkeys(problems))
 
 
+def plain(text: object) -> str:
+    """``text`` on one line, for Streamlit elements that render Markdown.
+
+    Postings, contacts and model replies are shown as written: "C* [Berlin]"
+    keeps its characters, and nothing in them becomes formatting or an image.
+    """
+    return re.sub(r"([\\`*_\[\]<>$~|])", r"\\\1", " ".join(str(text or "").split()))
+
+
 def link_problem(url: str) -> str | None:
     """Why a typed link cannot be opened, or ``None`` when it looks usable."""
     try:

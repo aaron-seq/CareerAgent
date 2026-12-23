@@ -23,6 +23,8 @@ release yet, so everything since the project started is under **Unreleased**.
 
 - The database upgrades itself when the app starts, after making a private
   backup copy.
+- The app answers only on the computer it runs on. To open it from another
+  device on a network you trust, start it with `--server.address=0.0.0.0`.
 - The README, roadmap and guides are shorter. Dated reports moved out of the
   repository tree and stay readable in [Git history](docs/README.md).
 - Python 3.11 installations need 3.11.5 or newer.
@@ -62,6 +64,8 @@ release yet, so everything since the project started is under **Unreleased**.
 - **Autofill:** a field is filled only when its label, type and section agree
   ([#65](https://github.com/aaron-seq/CareerAgent/issues/65)), and your existing
   selections are kept ([#66](https://github.com/aaron-seq/CareerAgent/issues/66)).
+- **Screens:** text from postings, contacts and models is shown exactly as it was
+  written.
 - **Files:** a failed save leaves the previous file intact
   ([#89](https://github.com/aaron-seq/CareerAgent/issues/89),
   [#92](https://github.com/aaron-seq/CareerAgent/issues/92),

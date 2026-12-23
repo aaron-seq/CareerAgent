@@ -160,7 +160,7 @@ def test_the_digest_quotes_only_scores_of_the_active_cv(temp_db, tmp_path, cv, q
     facade.persist_manual_job(_job())
     facade.refresh_matches(PYTHON_CV)
     app = _app(tmp_path, "export", cv_profile=cv)
-    text = " ".join(item.value for item in app.markdown)
+    text = " ".join(item.value for item in app.code)
     assert "Engineer" in text
     assert ("% match" in text) is quoted
 

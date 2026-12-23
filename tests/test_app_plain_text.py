@@ -1,0 +1,105 @@
+"""Text from postings, contacts and models is shown as written, not as Markdown."""
+
+import json
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from core import facade
+from core.db import get_session
+from core.db.repository import JobRepository
+from core.llm import CloudLLMClient
+from core.models import ContactCandidate, CVProfile, JobPosting
+from core.storage import LocalStorage
+
+APP = str(Path(__file__).resolve().parents[1] / "app.py")
+MARKUP = "![x](https://example.com/x.png)"
+JOB = JobPosting(
+    title=f"Engineer {MARKUP}",
+    company=f"Acme {MARKUP}",
+    location=f"Berlin {MARKUP}",
+    url="https://jobs.example.test/1",
+    description=f"Python and SQL.\n# {MARKUP}",
+    tech_stack=[f"Py{MARKUP}"],
+)
+CV = CVProfile(name="Sam Example", skills=["Python"], raw_text="Sam Example. Python.")
+
+
+def _shown(app):
+    """Everything Streamlit renders as Markdown, labels included."""
+    kinds = ("markdown", "caption", "success", "info", "warning", "error")
+    values = [item.value for kind in kinds for item in getattr(app, kind)]
+    labels = [item.label for kind in ("expander", "button") for item in app.get(kind)]
+    return [*values, *labels]
+
+
+@pytest.fixture
+def screen(temp_db, tmp_path):
+    with get_session() as session:
+        row = JobRepository(session).upsert(JOB, source="manual", source_id="1")
+        session.flush()
+        job_id = row.id
+    application = facade.add_to_pipeline(job_id)["application_id"]
+    facade.advance_application(application, "applied")
+
+    def run(page, **state):
+        app = AppTest.from_file(APP, default_timeout=30)
+        for key, value in {
+            "page": page,
+            "storage": LocalStorage(str(tmp_path / "storage")),
+            "cv_profile": CV,
+            "selected_jobs": [JOB],
+            **state,
+        }.items():
+            app.session_state[key] = value
+        app.run()
+        assert not app.exception
+        return app
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "page, state",
+    [
+        ("pipeline", {}),
+        ("discovery", {"search_results": [JOB]}),
+        (
+            "contacts",
+            {
+                "found_contacts": {
+                    JOB.company: [ContactCandidate(name=f"Kim {MARKUP}", role=MARKUP)]
+                }
+            },
+        ),
+        ("draft", {}),
+        ("export", {}),
+        ("onboarding", {"flash": [("page", "success", f"Added {JOB.title}.")]}),
+    ],
+)
+def test_a_posting_cannot_format_the_screen(screen, page, state):
+    app = screen(page, **state)
+    shown = _shown(app)
+    assert not [value for value in shown if MARKUP in value]
+    if page != "export":  # the digest preview is source text
+        assert any("!\\[x\\]" in value for value in shown)
+
+
+def test_a_drafted_letter_lists_gaps_as_written(screen):
+    reply = {"letter": "I use Python every day.", "gaps": [f"Go {MARKUP}"]}
+    app = screen(
+        "draft",
+        llm_client=CloudLLMClient(api_key="synthetic-key"),
+        llm_provider="Groq (cloud, free tier)",
+    )
+    answer = {"choices": [{"message": {"content": json.dumps(reply)}}]}
+    with patch(
+        "core.llm.requests.post",
+        return_value=Mock(status_code=200, json=Mock(return_value=answer)),
+    ):
+        next(b for b in app.button if b.label == "Draft cover letter").click().run()
+    assert not app.exception
+    assert not [value for value in _shown(app) if MARKUP in value]
+    assert any("not evidenced" in value for value in _shown(app))
