@@ -166,7 +166,8 @@ def generate_cover_letter(
 
     report = CoverLetterReport(
         cited_metrics=[m.group(0).strip() for m in _METRIC.finditer(letter)],
-        gaps=[g for g in (data.get("gaps") or []) if g],
+        # Plain text: the screen renders gaps as Markdown.
+        gaps=[re.sub(r"[\[\]<>]", "", str(g)) for g in (data.get("gaps") or []) if g],
         word_count=len(letter.split()),
     )
     return letter, report

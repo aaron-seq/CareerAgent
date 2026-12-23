@@ -26,6 +26,7 @@ release yet, so everything since the project started is under **Unreleased**.
 - The README, roadmap and guides are shorter. Dated reports moved out of the
   repository tree and stay readable in [Git history](docs/README.md).
 - Python 3.11 installations need 3.11.5 or newer.
+- `scripts.send_digest` prints the digest only with `--dry-run`.
 
 ### Removed
 
@@ -78,5 +79,6 @@ release yet, so everything since the project started is under **Unreleased**.
   [Pillow advisory](requirements/locks/README.md#security-driven-compatibility-change)
   has no fixed release yet; the app does not use the affected module.
 - Streamlit no longer reports usage statistics to its own servers.
-- Pasted job links are logged without their query, fragment or credentials, and
-  feed errors no longer repeat the request address.
+- Pasted job links are logged without their query, fragment or credentials, PDF
+  errors without the file's text, and feed errors no longer repeat the request
+  address.

@@ -55,6 +55,9 @@ Any other careers page is read through its public `schema.org/JobPosting` data
 | Foundit | Refused every automated request with a 403, including its homepage. |
 | USAJOBS | Possible, but its terms limit use to the registering organization. Worth revisiting only if US federal jobs are wanted. |
 
+The app has no adapter for these sites. Its web and contact searches use
+DuckDuckGo, whose results can include their links and snippets.
+
 For these sites, open the posting in your own browser, copy the text and use
 **Job Discovery → Paste Job Description**. Matching, tailoring and tracking
 work the same way. Many startups listed on Wellfound also publish a Greenhouse,

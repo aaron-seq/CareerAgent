@@ -5,7 +5,7 @@
 # CareerAgent
 
 **Find jobs, tailor your CV and track applications from your own computer.<br>
-It never invents experience on your CV, and only you press submit.**
+Tailoring never adds experience, and only you press submit.**
 
 [![CI](https://github.com/aaron-seq/CareerAgent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aaron-seq/CareerAgent/actions/workflows/ci.yml)
 [![Python 3.11 to 3.13](https://img.shields.io/badge/python-3.11%20to%203.13-3776AB?logo=python&logoColor=white)](#quick-start)
@@ -44,7 +44,7 @@ It never invents experience on your CV, and only you press submit.**
 
 | Step | What you get | Needs AI? |
 | --- | --- | --- |
-| **Find** | Jobs from six company-board systems and seven job feeds, a careers-page URL, or pasted text. Every job keeps its source link. | No |
+| **Find** | Jobs from six company-board systems and seven job feeds, a careers-page URL, or pasted text. Imported jobs keep their source link. | No |
 | **Match** | A score for each job, with the skills your CV covers and the ones it does not. | No |
 | **Prepare** | A CV builder with PDF, Markdown, JSON and Overleaf export. Tailoring only reorders what you wrote. | No |
 | **Write** | Drafts of cover letters and emails for you to check. | Yes, local or cloud |
@@ -210,7 +210,7 @@ the README does not say.
 | **Finds jobs** | 13 sources with public APIs | 38 public sources | Greenhouse, Lever, Ashby | 10+ boards, including LinkedIn and Indeed | You paste the job |
 | **Tracks applications** | Yes | Keeps a record of each one | Yes | Yes, updated from Gmail | Not stated |
 | **Local model** | Yes, optional | Not stated | Yes | Yes | Yes |
-| **Usable without AI** | Yes, except writing and PDF import | Not stated | Not stated | Not stated | Scoring only |
+| **Usable without AI** | Yes, except writing, CV import, web search and pasted job links | Not stated | Not stated | Not stated | Scoring only |
 | **License** | MIT | MIT | MIT | AGPLv3 with Commons Clause | Apache-2.0 |
 
 Choose another tool if you want automatic applications, LinkedIn or Indeed
@@ -228,7 +228,7 @@ does none of these.
 
 - Your CV, contacts and drafts are encrypted in local storage. Some labels and
   notes in the database are not; [SECURITY.md](SECURITY.md) lists them.
-- Job searches go to the boards you query. CV text leaves your computer only if
+- Job searches go to the boards you query. CV text goes to an AI service only if
   you connect the cloud model, and the app says so when you choose it.
 - Files you export are readable by anyone who has them.
 
@@ -244,9 +244,9 @@ does none of these.
 | --- | --- |
 | `CareerAgent needs Python 3.11.5 or newer` | Run setup with a supported version, for example `python3.12 -m scripts.setup --runtime`. |
 | `.venv uses Python …` | The folder belongs to another Python version. Rename or remove `.venv`, then run setup again. |
-| `Port 8501 is already in use` | Add `--server.port 8502` to the start command. |
+| Another program uses port 8501 | Open the address shown in the terminal; the app takes the next free port. |
 | **Connect AI** says the model is unavailable | Start Ollama and run `ollama pull llama3.1:8b`, or choose a model you already have. |
-| The cloud model reports a rate limit | Wait for the time shown, or use a local model for long CVs. |
+| The cloud model reports a rate limit | Wait for the quota to reset, or use a local model for long CVs. |
 | A saved CV cannot be opened | The key does not match the data. Restore the original `.careeragent_key`; do not create a new one. |
 | The database needs an upgrade | See [upgrading](docs/OPERATIONS.md#upgrading). |
 

@@ -124,8 +124,10 @@ class CVParser:
             if text.strip():
                 return text.strip()
         except Exception as e:
+            # No exc_info here or below: PDF errors quote the file's content.
             logger.warning(
-                "pdfplumber extraction failed; falling back to PyPDF2", exc_info=e
+                "pdfplumber extraction failed; falling back to pypdf (%s)",
+                type(e).__name__,
             )
 
         # Fallback to pypdf (the maintained successor to PyPDF2)
@@ -140,7 +142,7 @@ class CVParser:
             if text.strip():
                 return text.strip()
         except Exception as e:
-            logger.warning("pypdf extraction failed", exc_info=e)
+            logger.warning("pypdf extraction failed (%s)", type(e).__name__)
 
         raise ValueError(
             "Could not extract text from PDF. File may be scanned image or corrupted."
@@ -166,8 +168,8 @@ class CVParser:
                             urls.append(uri)
         except Exception as e:  # non-fatal: parsing still works without links
             logger.warning(
-                "PDF hyperlink extraction failed; continuing without links",
-                exc_info=e,
+                "PDF hyperlink extraction failed; continuing without links (%s)",
+                type(e).__name__,
             )
 
         return urls

@@ -105,9 +105,9 @@ sequenceDiagram
 ## Rules the code must keep
 
 **Never invent.** Tailoring reorders skills and complete experience records; a
-guard rejects any other change. Cover letters and messages are checked for
-numbers, employers and links that the CV does not contain. The checks on free
-text are heuristics, so a person must still read every draft
+guard rejects any other change. Cover letters are checked for numbers and
+employers that the CV does not contain; emails and messages only for length and
+form. These checks are heuristics, so a person must still read every draft
 ([#43](https://github.com/aaron-seq/CareerAgent/issues/43)).
 
 **Unknown is not "no".** Sponsorship, relocation, layoffs and similar facts have
@@ -115,7 +115,8 @@ three states. A missing value is never shown or exported as a negative.
 
 **A person submits.** The extension fills a field only when its label, type and
 section agree on the meaning, marks what it left blank and never submits.
-Voluntary demographic answers need consent on export and again on import.
+Voluntary demographic answers are exported only with saved consent, and the
+extension drops them without it.
 
 **A score names its inputs.** Each saved score records the CV, the job content
 and the scoring version it came from. If any of them changed, the score is
@@ -142,7 +143,7 @@ swapped in. Database upgrades run in one transaction after a backup.
 | CVs, application answers, contact email and phone, draft bodies | Database | Yes |
 | Names, links, subjects, notes, job data | Database | No ([#42](https://github.com/aaron-seq/CareerAgent/issues/42)) |
 | Saved drafts, CV copies, session recovery | `careeragent_data/` | Yes |
-| ZIP exports and downloads | Where you save them | No |
+| ZIP exports and downloads | `careeragent_data/exports/` and where you save them | No |
 
 The key is `CAREERAGENT_ENCRYPTION_KEY`, or a private file created on first use.
 [Operations](docs/OPERATIONS.md) covers backups and upgrades, and

@@ -8,6 +8,10 @@ secondaryBackgroundColor="#14161A"
 textColor="#E9E7E4"
 font="sans serif"
 
+[server]
+# There is no login, so only this computer may connect. Docker overrides this.
+address="localhost"
+
 [browser]
 # Streamlit would otherwise report usage to its own servers.
 gatherUsageStats=false
