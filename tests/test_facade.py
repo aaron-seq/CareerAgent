@@ -788,6 +788,41 @@ def test_link_companies_repairs_stale_links_and_keeps_equivalent_names(temp_db):
         assert row.company_id is None
 
 
+def test_hiding_an_employer_in_another_script_hides_only_that_one(temp_db):
+    for company in ("トヨタ", "ソニー", "Acme"):
+        facade.persist_manual_job(JobPosting(title="Engineer", company=company))
+    facade.blacklist_company("トヨタ")
+    assert {job["company"] for job in facade.top_jobs()} == {"ソニー", "Acme"}
+    assert facade.blacklisted_companies() == ["トヨタ"]
+    facade.unblacklist_company("トヨタ")
+    assert len(facade.top_jobs()) == 3
+
+
+def test_links_to_the_row_other_scripts_shared_correct_themselves(temp_db):
+    ids = [
+        facade.persist_manual_job(JobPosting(title="Engineer", company=company))
+        for company in ("トヨタ", "ソニー")
+    ]
+    with facade.get_session() as session:
+        shared = Company(name="トヨタ", normalized_name="", sponsors_visa=True)
+        session.add(shared)
+        session.flush()
+        shared_id = shared.id
+        for job_id in ids:
+            JobRepository(session).get(job_id).company_id = shared_id
+
+    with facade.get_session() as session:
+        assert facade.link_companies(session) == 2
+        linked = [
+            session.get(Company, JobRepository(session).get(job_id).company_id)
+            for job_id in ids
+        ]
+        assert [company.name for company in linked] == ["トヨタ", "ソニー"]
+        assert [company.sponsors_visa for company in linked] == [None, None]
+        assert session.get(Company, shared_id) is not None  # nothing is deleted
+        assert facade.link_companies(session) == 0
+
+
 # --------------------------------------------------------------------------- #
 # Follow-up reminders + the autofill handoff
 #

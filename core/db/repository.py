@@ -177,10 +177,9 @@ class JobRepository:
         """The stored posting that ``row``, which has no source id, repeats.
 
         A match is overwritten, so this is stricter than the dedup key alone:
-        title and location must read the same (the key drops the difference
-        between "C++" and "C#", or a second city word), and two known URLs must
-        be equal. A posting without a URL matches one that has it, unless there
-        are several to choose from.
+        title and location must read the same (the key drops accents and most of
+        a long location), and two known URLs must be equal. A posting without a
+        URL matches one that has it, unless there are several to choose from.
 
         Imports used to add a copy each time. Those copies stay, because an
         application may refer to any of them; the oldest, which deduplication

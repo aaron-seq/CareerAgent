@@ -1,12 +1,17 @@
-"""keep the region of a remote job in its key, and move applications along
+"""tell more jobs apart by their key, and move applications along
 
 Revision ID: 8e41b7c03f9a
 Revises: 5d2f8a4c7b16
 Create Date: 2026-12-23 12:00:00
 
-Data only. Every remote location used to become "remote" in the job key, so an
-application to a US role counted as one to the UK role of the same title. Keys
-are computed again from each job's own title, company and location.
+Data only. Every remote location used to become "remote" in the job key, "C++"
+and "C#" became "c", and text in other scripts became nothing, so an application
+to one role counted as one to another. Keys are computed again from each job's
+own title, company and location; keys of other Latin text do not change.
+
+All employers in other scripts shared one company row with an empty normalized
+name. It becomes the row of the employer whose name it shows, with its hidden
+flag; the app gives the others their own row on the next refresh.
 
 The key is copied into applications, and it is the source id of jobs pasted
 without a URL. Both follow the job they belong to. These keep what they have:
@@ -45,6 +50,12 @@ _job = sa.table(
     sa.column("location", sa.String),
     sa.column("dedup_key", sa.String),
 )
+_company = sa.table(
+    "company",
+    sa.column("id", sa.Integer),
+    sa.column("name", sa.String),
+    sa.column("normalized_name", sa.String),
+)
 _application = sa.table(
     "application",
     sa.column("id", sa.Integer),
@@ -56,6 +67,9 @@ _application = sa.table(
 # Frozen copies of core.normalize: a migration must not change when it does.
 _COMPANY_SUFFIXES = set(
     "inc incorporated llc ltd limited corp corporation co gmbh plc sa ag bv the".split()
+)
+_OTHER_SCRIPT = re.compile(
+    r"[^\W\d_\u0000-\u036f\u1d00-\u1eff\u2000-\u2bff\u2c60-\u2c7f\ufb00-\ufb06]"
 )
 _REMOTE = re.compile(
     r"\b(?:work(?:ing)? from (?:home|anywhere)|remote\w*|anywhere|worldwide|wfh)\b"
@@ -107,11 +121,31 @@ def _new_location(location: str | None) -> str:
     return " ".join(["remote", *sorted(set(text.split()) - _NOT_A_REGION)])
 
 
-def _key(job: Any, place: Callable[[str | None], str]) -> str:
-    company = [w for w in _clean(job.company_name) if w not in _COMPANY_SUFFIXES]
-    return "|".join(
-        [" ".join(_clean(job.title)), " ".join(company), place(job.location)]
-    )
+def _old_company(name: str) -> str:
+    return " ".join(w for w in _clean(name) if w not in _COMPANY_SUFFIXES)
+
+
+def _new_company(name: str) -> str:
+    old = _old_company(name)
+    if old or not _OTHER_SCRIPT.search(name):
+        return old
+    return " ".join(w for w in _fold(name).split() if w not in _COMPANY_SUFFIXES)
+
+
+def _new_title(title: str) -> str:
+    text = re.sub(r"(?<=[a-zａ-ｚ])[+＋]{2}", "plusplus", title.lower())
+    text = re.sub(r"(?<![a-zａ-ｚ])([a-zａ-ｚ])[#＃♯]", r"\1sharp", text)
+    return _fold(text) if _OTHER_SCRIPT.search(title) else " ".join(_clean(text))
+
+
+def _old_key(job: Any) -> str:
+    title = " ".join(_clean(job.title))
+    return f"{title}|{_old_company(job.company_name)}|{_old_location(job.location)}"
+
+
+def _new_key(job: Any) -> str:
+    title, company = _new_title(job.title), _new_company(job.company_name)
+    return f"{title}|{company}|{_new_location(job.location)}"
 
 
 def _move(table: Any, column: str, unique_with: str, moves: dict[int, str]) -> None:
@@ -147,15 +181,27 @@ def _move(table: Any, column: str, unique_with: str, moves: dict[int, str]) -> N
 
 
 def _rekey(
-    before: Callable[[str | None], str], after: Callable[[str | None], str]
+    old_key: Callable[[Any], str],
+    new_key: Callable[[Any], str],
+    old_company: Callable[[str], str],
+    new_company: Callable[[str], str],
 ) -> None:
     if op.get_context().as_sql:
         raise RuntimeError("This data migration needs a live database connection.")
     bind = op.get_bind()
+    for company in bind.execute(sa.select(_company)).all():
+        name = new_company(company.name)
+        if company.normalized_name == old_company(company.name) != name:
+            bind.execute(
+                _company.update()
+                .where(_company.c.id == company.id)
+                .values(normalized_name=name)
+            )
+
     keys: dict[int, tuple[str, str]] = {}
     source_ids: dict[int, str] = {}
     for job in bind.execute(sa.select(_job)).all():
-        old, new = keys[job.id] = _key(job, before), _key(job, after)
+        old, new = keys[job.id] = old_key(job), new_key(job)
         if job.dedup_key != new:
             bind.execute(_job.update().where(_job.c.id == job.id).values(dedup_key=new))
         if job.source == "manual" and job.source_id == old:
@@ -177,8 +223,8 @@ def _rekey(
 
 
 def upgrade() -> None:
-    _rekey(_old_location, _new_location)
+    _rekey(_old_key, _new_key, _old_company, _new_company)
 
 
 def downgrade() -> None:
-    _rekey(_new_location, _old_location)
+    _rekey(_new_key, _old_key, _new_company, _old_company)

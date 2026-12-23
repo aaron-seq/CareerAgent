@@ -114,7 +114,8 @@ def _source_id(obj: dict, job: JobPosting) -> Optional[str]:
 
     ``identifier`` is only unique within one employer, and every page shares the
     single ``jsonld`` source, so the site and employer are part of the id. Rows
-    stored before that were rewritten by migration ``5d2f8a4c7b16``.
+    stored before that were rewritten by migration ``5d2f8a4c7b16``, which writes
+    an employer in another script as the page does.
     """
     identifier = obj.get("identifier")
     if isinstance(identifier, list):
@@ -127,7 +128,9 @@ def _source_id(obj: dict, job: JobPosting) -> Optional[str]:
         host = urlsplit(job.url or "").hostname or ""
     except ValueError:  # malformed URL in the page's own data
         host = ""
-    employer = normalize_company_name(job.company) or job.company.casefold().strip()
+    employer = normalize_company_name(job.company)
+    if not employer.isascii() or not employer:  # stored as written, see above
+        employer = job.company.casefold().strip()
     return "|".join([host.removeprefix("www."), employer, str(identifier).strip()])
 
 

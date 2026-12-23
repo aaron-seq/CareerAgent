@@ -151,6 +151,13 @@ def test_jsonld_source_id_is_scoped_or_absent(identifier, expected):
     assert found.source_id == expected
 
 
+def test_jsonld_source_id_of_another_script_is_the_one_already_stored():
+    (found,) = extract_jsonld_jobs(
+        _jsonld_page("42", "«Ромашка»"), page_url="https://example.com/x"
+    )
+    assert found.source_id == "example.com|«ромашка»|42"
+
+
 def test_jsonld_postings_of_two_employers_do_not_overwrite_each_other(session):
     """Both used to be stored as "42" (or "None"), one replacing the other."""
     repo = JobRepository(session)

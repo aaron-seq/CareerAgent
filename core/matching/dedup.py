@@ -91,6 +91,26 @@ def _shared_place(a: _Place, b: _Place) -> _Place | None:
     return None
 
 
+def _similar_title(a: str, b: str, threshold: int) -> bool:
+    """Whether two normalized titles are spellings of one.
+
+    The share of equal characters says little where a single one makes another
+    job: "C" and "C#", or most words in scripts such as Japanese.
+    """
+    if a == b:
+        return True
+    languages = [
+        {word for word in title.split() if word.endswith(("plusplus", "sharp"))}
+        for title in (a, b)
+    ]
+    return (
+        a.isascii()
+        and b.isascii()
+        and languages[0] == languages[1]
+        and fuzz.token_sort_ratio(a, b) >= threshold
+    )
+
+
 def compute_duplicates(items: list[DedupItem], threshold: int = 90) -> dict[int, int]:
     """Map each duplicate item id -> the canonical item id it collapses into."""
     reps: list[_Rep] = []
@@ -104,8 +124,7 @@ def compute_duplicates(items: list[DedupItem], threshold: int = 90) -> dict[int,
             if place is None:
                 continue
             if rep.dedup_key == it.dedup_key or (
-                rep.norm_company == nc
-                and fuzz.token_sort_ratio(rep.norm_title, nt) >= threshold
+                rep.norm_company == nc and _similar_title(rep.norm_title, nt, threshold)
             ):
                 mapping[it.id] = rep.id
                 # Later rows must agree with every row collapsed here, or
