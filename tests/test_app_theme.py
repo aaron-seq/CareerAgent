@@ -43,3 +43,9 @@ def test_streamlit_does_not_report_usage():
 
 def test_only_this_computer_can_open_the_app():
     assert CONFIG["server"]["address"] == "localhost"
+
+
+def test_button_labels_wrap_instead_of_being_cut():
+    """The board columns are too narrow for "Move to Screening" on one line."""
+    rule = CSS[CSS.index(".stButton > button p {") :].split("}")[0]
+    assert "white-space: normal" in rule

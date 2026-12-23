@@ -245,6 +245,9 @@ h1 + p {
     outline-offset: 2px;
 }
 
+/* Streamlit cuts a long label short: "Move to Scre..." in a board column. */
+.stButton > button p { white-space: normal; }
+
 /* Disabled must look disabled: solid amber that ignores clicks reads as
    broken. After the primary rules, and matching their attribute selector, so
    it wins. --muted keeps the label readable (5.4:1 on --panel). */
