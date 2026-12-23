@@ -324,9 +324,8 @@ class RecruiteeSource(JobSource):
     """{slug}.recruitee.com/api/offers/ - full descriptions in one call.
 
     A wrong slug returns a JSON 404 (``{"error": "Not Found"}``), which
-    ``raise_for_status`` surfaces as an HTTPStatusError. (RESEARCH.md
-    previously claimed a wrong slug produced a DNS error; it does not --
-    ``*.recruitee.com`` is a wildcard host.)
+    ``raise_for_status`` surfaces as an HTTPStatusError. It is not a DNS error:
+    ``*.recruitee.com`` is a wildcard host.
     """
 
     source = "recruitee"

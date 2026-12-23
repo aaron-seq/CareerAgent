@@ -2,7 +2,7 @@
 Keyless remote-job board adapters: Arbeitnow, Jobicy, RemoteOK, Himalayas.
 
 All four are public JSON feeds needing no credentials. Field names here were
-read off live responses on 2026-08-27 (see docs/RESEARCH.md) rather than from
+read off live responses on 2026-08-27 (see docs/JOB_SOURCES.md) rather than from
 docs, which are thin or stale for most of them.
 
 Attribution: RemoteOK's terms make a direct, followed link back legally
