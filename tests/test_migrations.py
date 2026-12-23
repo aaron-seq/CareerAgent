@@ -248,7 +248,7 @@ def _database_before_remote_regions(db: Path, cfg: Config) -> None:
     _add_application(db, 5, 99, key, 4)  # its job is gone
     _add_application(db, 6, None, key, 5)
     # The job was retitled after this application, which kept its own key.
-    _add_application(db, 7, 1, "developer|acme|remote", 1)
+    _add_application(db, 7, 1, "developer|acme|remote", 8)
     # Without a CV the constraint does not apply, and all of them move.
     _add_application(db, 8, 1, key, None)
     _add_application(db, 9, 1, key, None)
