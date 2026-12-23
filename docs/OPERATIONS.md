@@ -11,20 +11,31 @@ encrypted data unreadable and changes suppression-list hashes. Deployment
 operators can supply a managed key instead. See [`.env.example`](../.env.example) for supported
 settings and the [security policy](../SECURITY.md) for remaining risks.
 
-ZIP exports are readable personal data, not a replacement for that backup.
-They include local artifacts, saved CVs, jobs, application records and workspace
-choices; application-to-CV linkage is a [known export gap](https://github.com/aaron-seq/CareerAgent/issues/71).
-Protect downloaded files and remove them when no longer needed.
+ZIP exports are readable personal data, not a replacement for that backup. They
+include local files, saved CVs, jobs, application records with the CV each one
+used, and workspace choices. If a stored file is damaged, the export continues
+and its `README.txt` names what is missing. Protect downloaded files and remove
+them when no longer needed.
 
-## Upgrading from Python 3.9 or 3.10
+## Upgrading
 
-These runtimes are no longer supported. Security-fixed dependencies require a
-newer interpreter, and both runtimes are past end of life. Back up the database,
-artifact directory and matching encryption key together; create a new Python
-3.11–3.13 virtual environment, install its reviewed lock, and run
-`alembic upgrade head` against the existing database. Keep the same data paths
-and key. Run all pending migrations; keep a backup and the original key. Do not replace
-a populated database or generate a replacement key during an upgrade.
+1. Stop the app and back up `.careeragent_key`, `careeragent.db` and
+   `careeragent_data/` together.
+2. Get the new version: `git pull`.
+3. Run `python3 -m scripts.setup --runtime` again to update dependencies.
+4. Start the app. It upgrades a SQLite database by itself and first writes a
+   private copy next to it, named `careeragent.backup-<revision>.db`. If the
+   upgrade fails, the database keeps its previous content and the app says why.
+5. In **Pipeline**, refresh matches. Scores saved by an earlier version are
+   withheld until you do.
+
+Delete the backup copy once you are satisfied; it holds the same data as the
+original. Do not create a new key, and do not open a database with an older
+version than the one that last used it.
+
+From Python 3.9 or 3.10, which are no longer supported, install Python 3.11.5 or
+newer and create a new `.venv` as in the
+[quick start](../README.md#quick-start). Keep the same data and key.
 
 ## Local deployment
 
@@ -78,22 +89,26 @@ BuildKit secret, without disabling TLS verification or copying it into the image
 docker build --secret id=pip_ca_bundle,src=/path/to/trusted-ca-bundle.pem -t careeragent .
 ```
 
-Note: For cloud deployment, ensure the Ollama instance is accessible or bundled within the container (requires significant resources).
-
 ## Database and digest commands
 
+`alembic upgrade head` does the same upgrade by hand and is required for
+Postgres, which the app never migrates itself. It uses `DATABASE_URL` from the
+environment or `.env`. Postgres has no integration tests yet, so try it with a
+copy first.
+
 ```bash
-alembic upgrade head
 python -m scripts.send_digest --dry-run
 ```
 
-The digest command prints a preview without sending when `--dry-run` is set.
-Delivery requires a complete Telegram configuration or a Discord webhook.
-Invalid configuration, database failures, and rejected deliveries return a
-failure status with safe diagnostics. There are no automatic delivery retries.
+`--dry-run` prints the digest without sending it. Delivery needs Telegram or
+Discord settings from [`.env.example`](../.env.example). Invalid settings,
+database failures and rejected deliveries return a failure status; there are no
+automatic retries. Match scores refer to the CV used for the last refresh in the
+app, and a job that changed since then is listed without a score.
 
-Set `DATABASE_URL` to a Postgres URL for production. Delivery/LLM/API keys are
-read from the environment (see `.env.example`).
+`python -m scripts.fetch_datasets --uk` refreshes the UK visa sponsor list; see
+[enrichment datasets](../core/enrichment/data/README.md) for the US one. A failed
+or invalid download leaves the previous file in place.
 
 ## Existing local artifacts
 

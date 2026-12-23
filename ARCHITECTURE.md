@@ -1,300 +1,150 @@
-# CareerAgent Architecture
+# Architecture
 
-This document describes the software architecture of CareerAgent, a local
-AI-powered career assistant for personalized job search and outreach.
+How CareerAgent is put together and which rules each part must keep. The
+[decision records](docs/adr/) explain why; the code is the reference for exact
+signatures.
 
-## System overview
+## Overview
 
-CareerAgent is a Streamlit UI over a `core/` package of independent business-
-logic services. Some orchestration still lives in `app.py` ([#12](https://github.com/aaron-seq/CareerAgent/issues/12)). It reaches `core/`
-two ways: the DB-backed platform services (ingestion, matching, resume,
-tracking, outreach, analytics) go through `core/facade.py`; the original
-CV/contact/personalization/storage modules are instantiated directly
-by `app.py` (see the diagram below — the `UI --> CV/CF/PE/DV/WA` edges
-are that direct path, not routed through the facade). A 2026-08 repo audit
-flagged this as worth unifying behind the facade; not yet done. LLM
-inference runs against Ollama locally by default,
-with an OpenAI-compatible cloud provider (Groq's free tier) as an opt-in
-alternative (see ADR 0005). Persistence is SQLModel on SQLite for dev
-(Postgres is a deployment target, ADR 0003), with a legacy local-JSON path still used
-for drafts/exports.
+A Streamlit app (`app.py`) calls Python services in `core/`. Everything runs in
+one local process for one person. Data lives in a SQLite file and a folder of
+encrypted files. AI is optional.
 
 ```mermaid
-graph TB
-    subgraph "Presentation Layer"
-        UI[Streamlit UI<br/>app.py]
+flowchart TB
+    subgraph Screens
+        UI[app.py]
     end
-
-    subgraph "Facade"
-        Facade[core/facade.py]
+    subgraph Services["core/"]
+        Facade[facade.py]
+        Jobs[ingestion, fetching,<br>enrichment]
+        Match[matching]
+        Resume[resume]
+        Track[tracking, alerting,<br>analytics]
+        Out[outreach]
+        Direct[cv_parser, job_finder,<br>contact_finder, personalization,<br>validators, whatsapp]
+        LLM[llm.py]
     end
-
-    subgraph "Core Services"
-        CV[CV Parser]
-        Resume[Resume: tailor, cover letter,<br/>ATS lint, render]
-        Ingestion[Ingestion: ATS + aggregators]
-        Fetching[Fetching: JSON-LD, polite crawler]
-        Matching[Matching: embeddings, dedup, scoring]
-        Tracking[Tracking: kanban pipeline]
-        Outreach[Outreach: compliance gate]
-        Enrichment[Enrichment: salary, visa, ghost score]
-        Analytics[Analytics: funnel, interview prep]
-        Alerting[Alerting: digest]
-        CF[Contact Finder]
-        PE[Personalization Engine]
-        DV[Draft Validator]
-        Workspace[Encrypted workspace recovery]
+    subgraph Data
+        DB[(Database<br>core/db)]
+        Files[(Encrypted files<br>storage.py, workspace.py)]
     end
-
-    subgraph "Integration Layer"
-        LLM[LLM Client<br/>Ollama or Groq]
-        Gmail[Gmail Drafts]
-        WA[WhatsApp]
-        DDG[DuckDuckGo Search]
+    subgraph Outside["Outside this computer"]
+        Boards[Public job APIs]
+        Search[DuckDuckGo]
+        Groq[Groq]
+        Gmail[Gmail drafts]
     end
-
-    subgraph "Data Layer"
-        DB[(SQLite/Postgres<br/>core/db)]
-        Storage[Local JSON Storage]
-        Models[Pydantic Models]
-    end
-
-    subgraph "External Services"
-        OllamaSvc[(Ollama, local)]
-        GroqSvc[(Groq API, cloud)]
-        GmailAPI[(Gmail API)]
-        JobAPIs[(Greenhouse/Lever/Ashby/<br/>Adzuna/Muse/Remotive)]
-    end
+    Ollama[Ollama, local]
+    Ext[Browser extension]
 
     UI --> Facade
-    Facade --> Resume
-    Facade --> Ingestion
-    Facade --> Fetching
-    Facade --> Matching
-    Facade --> Tracking
-    Facade --> Outreach
-    Facade --> Enrichment
-    Facade --> Analytics
-    Facade --> Alerting
-    Facade --> Workspace
-    Workspace --> Storage
-    UI --> CV
-    UI --> CF
-    UI --> PE
-    UI --> DV
-    Facade --> Gmail
-    UI --> WA
-    CV -.->|persist_cv| Facade
-
-    CV --> LLM
+    UI --> Direct
+    Facade --> Jobs & Match & Resume & Track & Out
+    Facade --> DB & Files
+    UI --> Files
+    Jobs --> Boards
+    Direct --> Search
+    Direct --> LLM
     Resume --> LLM
-    CF --> LLM
-    CF --> DDG
-    PE --> LLM
-    Ingestion --> JobAPIs
-
-    LLM --> OllamaSvc
-    LLM --> GroqSvc
-    Gmail --> GmailAPI
-
-    Facade --> DB
-    CV --> Storage
-    PE --> Storage
-
-    CV --> Models
-    Resume --> Models
-    Ingestion --> Models
-    Matching --> Models
+    LLM --> Ollama
+    LLM -.->|only if chosen| Groq
+    Out --> Gmail
+    UI -.->|exported file| Ext
 ```
 
-## Component map
+`core/facade.py` is the intended entry point: it opens the database session and
+returns plain values. `app.py` still calls the modules in the "direct" box
+itself. [#12](https://github.com/aaron-seq/CareerAgent/issues/12) tracks moving
+those behind the facade; new features should start there.
 
-### Presentation
+## What each part does
 
-| Component | File | Description |
-|-----------|------|-------------|
-| Streamlit UI | `app.py` | 6 screens. DB-backed operations and compliant Gmail creation use `core/facade.py`; CV parsing, contact finding, personalization, and legacy storage still have direct calls. |
+| Path | Responsibility |
+| --- | --- |
+| `app.py` | Six screens and their session state |
+| `core/facade.py` | One function per user action; database sessions; plain return values |
+| `core/models.py`, `core/candidate.py` | Pydantic models for CVs, jobs, contacts and drafts; the answers a CV cannot give |
+| `core/cv_parser.py` | CV text or PDF to a structured profile through a model; recovers the real links in a PDF |
+| `core/resume/` | CV builder, readiness checks, truthful tailoring, cover letters, PDF, Markdown, JSON and LaTeX output |
+| `core/ingestion/` | One adapter per job source; see [job sources](docs/JOB_SOURCES.md) |
+| `core/fetching/` | Recognizes careers pages, reads JSON-LD, and fetches politely (robots.txt, rate limit) |
+| `core/normalize.py`, `core/matching/` | Job identity, duplicate detection, embeddings and explained scores |
+| `core/enrichment/` | Salary, visa sponsors, likely stale postings and filters |
+| `core/tracking.py`, `core/analytics.py`, `core/alerting/` | Application status and reminders; funnel and interview questions; digest |
+| `core/contact_finder.py`, `core/personalization.py`, `core/validators.py` | Contact search, message drafts and draft checks |
+| `core/outreach/`, `core/gmail_drafts.py` | Checks before any Gmail draft, then creates it. Nothing sends mail. |
+| `core/apply.py` | Application links and the file the extension imports |
+| `core/llm.py`, `core/prompts.py` | Ollama and Groq clients with the same interface; prompts that ask for JSON |
+| `core/db/` | Tables, encrypted columns, queries and automatic SQLite upgrades |
+| `core/storage.py`, `core/workspace.py`, `core/atomic.py` | Encrypted files, session recovery, and writes that finish or change nothing |
+| `extension/` | Manifest V3 autofill for Greenhouse, Lever and Ashby; see its [reference](extension/README.md) |
 
-### Facade
-
-| Component | File | Description |
-|-----------|------|-------------|
-| Facade | `core/facade.py` | Session-managed gateway for DB-backed features and compliant Gmail creation; returns domain objects or plain values, never detached ORM rows. |
-
-The facade lists recent saved-profile metadata and loads encrypted profiles on
-explicit selection. Profile changes trigger a local match refresh. Selected and
-pasted jobs are upserted into the same job repository as API records; persisted
-postings can open Draft Studio directly. Source/attribution fields survive card
-serialization. The UI keeps generated material and editor state in per-job
-session workspaces, invalidating them when the active profile changes (ADR 0007).
-`core/workspace.py` separately persists a narrow encrypted recovery snapshot of
-the active CV row ID, exact selected job row IDs, contacts, preferences and page.
-Fresh sessions resolve source facts from the DB without model/network calls.
-Credentials, clients, unsent drafts and approval state are excluded (ADR 0011).
-
-#### Candidate answers and apply flow (ADR 0009)
-
-These return plain dicts or Pydantic models. Onboarding now edits optional
-answers for the active saved CV; Export & Logs previews the saved answers and
-offers the extension JSON with an optional CV PDF. Draft Studio and Pipeline
-use validated application links. See ADR 0013 for draft lifecycle and consent.
-
-| Function | Returns |
-|---|---|
-| `save_candidate_profile(cv_id, candidate: CandidateProfile \| dict)` | `{"ok": True, "cv_id"}` or `{"ok": False, "error"}`. Validates a form dict before storing it encrypted. |
-| `load_candidate_profile(cv_id)` | `CandidateProfile` (all-unknown if nothing saved yet) or `None` if the CV doesn't exist. |
-| `application_details_preview(candidate)` | Exact `answers`, `compensation_source`, `unanswered`, `voluntary_answers_shared` and `eligibility_country`; local validation only, no readiness score. |
-| `profile_completeness(cv, candidate=None)` | `{"percent", "items", "missing", "next_best_action"}`; items are `{"key", "label", "done", "weight", "why", "section"}`, with missing items ordered most valuable first. |
-| `extension_profile(cv, candidate=None, include_resume=False)` | The popup's import JSON: seven string identity keys; with a candidate, `location`, website fallback for `portfolio`, and `answers`; optionally a `resume` block (`filename`, `mime`, `data_b64`). |
-| `apply_target(job_id)` | `{"ok", "job_id", "title", "company", "url", "ats", "autofill_supported", "note"}`; `url` is only an http(s) link. |
-| `mark_applied(job_id, cv_profile_id=None)` | `{"ok", "application_id", "status", "changed"}`; tracks the job if needed and moves SAVED to APPLIED once. |
-
-`top_jobs` cards also carry `salary_currency` and ISO `date_posted` for the
-pure card helpers in `core/presentation.py`.
-
-An AI connection is required for parsing and prose generation. Browsing,
-tracking, deterministic resume tailoring, profile review, and exports work
-without one. PR Docker checks execute actual screens and encrypted persistence
-across replacement containers in addition to probing server health.
-
-### Core services
-
-| Package/module | Description |
-|---|---|
-| `core/candidate.py` | `CandidateProfile`: answers to form questions a CV can't (work authorization, sponsorship, compensation, availability, preferences, opt-in demographics). Tri-state; stored encrypted beside its CV. `compute_completeness` weights gaps by how often they block a form. |
-| `core/apply.py` | `resolve_apply_url` (http(s) only; autofill support = the manifest's hosts), `build_answers` (unknown answers are omitted; demographics need consent), `resume_attachment`. |
-| `core/presentation.py` | Pure job-card wording: salary/date formatting, match-quality words, chips, risk notes (tri-state aware). |
-| `core/cv_parser.py` | PDF/text CV → structured `CVProfile` via LLM. Recovers PDF link-annotation URLs so it never has to guess a contact link. |
-| `core/resume/` | `builder.py` (validate explicit facts, no model/network), `assessment.py` (content checklist + exact recognized-skill coverage), `tailor.py` (truthful reordering), `cover_letter.py`, `ats_linter.py`, `json_resume.py`, `render.py` (shared Markdown/PDF content, bundled fonts). |
-| `core/ingestion/` | `ats.py` (company boards: Greenhouse/Lever/Ashby/SmartRecruiters/Recruitee/Workable), `aggregators.py` + `boards.py` (Adzuna, The Muse, Remotive, Arbeitnow, Jobicy, RemoteOK, Himalayas) → canonical `JobPosting`. |
-| `core/fetching/` | `ats_detection.py` (regex ATS signatures), `jsonld.py` (`schema.org/JobPosting` extraction), `polite.py` (robots.txt + rate-limited fetcher; scraping fallback only). |
-| `core/matching/` | `embeddings.py` (pluggable embedder, hashing fallback), `dedup.py` (fuzzy dedup), `scoring.py` (explainable resume↔job score with matched/missing keywords). |
-| `core/tracking.py` | Kanban application pipeline, follow-up reminders, duplicate-apply prevention, company blacklist. Reminders reach the UI via `facade.due_followups()` / `snooze_followup()`. |
-| `core/outreach/` | `verification.py`, `compliance.py` (CAN-SPAM/GDPR: postal address, opt-out, per-campaign LIA, suppression list), `service.py` (single pre-send gate). |
-| `core/enrichment/` | `salary.py`, `company.py` (Glassdoor/layoffs, tri-state — `None` means unknown, never a false negative), `visa.py`, `ghost.py`, `filters.py`. |
-| `core/alerting/` | `digest.py` (Markdown/RSS), `emitters.py` (Telegram/Discord). |
-| `core/analytics.py` | Application→response funnel and interview-prep generation. Variant helpers have no workflow integration ([#35](https://github.com/aaron-seq/CareerAgent/issues/35)). |
-| `core/job_finder.py` | DuckDuckGo-based job search (fallback discovery mode; API-first ingestion above is preferred). |
-| `core/contact_finder.py` | Hiring-contact search + email permutation generation. |
-| `core/personalization.py` | Personalized email/WhatsApp draft generation. |
-| `core/validators.py` | Draft quality gates (metric present, link present, CTA, word count, no emojis/bullets). |
-| `extension/` | Manifest V3 human-in-the-loop autofill (Greenhouse/Lever/Ashby): fills identity fields, answers screening questions the candidate answered, attaches the resume, flags the rest, and never submits. |
-
-### Integration layer
-
-| Component | File | Description |
-|-----------|------|-------------|
-| LLM Client | `core/llm.py` | `LocalLLMClient` (Ollama) and `CloudLLMClient` (Groq free tier, OpenAI-compatible). `CloudLLMClient` subclasses the local client and overrides only the three HTTP-touching methods — JSON cleaning, retry, and schema validation are shared. |
-| Gmail Drafts | `core/gmail_drafts.py` | Gmail API transport for draft creation; the UI uses the facade to gate the exact body and record successful exports. OAuth tokens are written atomically with private permissions. |
-| WhatsApp | `core/whatsapp.py` | WhatsApp click-to-chat URL generation. |
-| Prompts | `core/prompts.py` | LLM prompt templates for structured JSON responses. |
-
-### Data layer
-
-| Component | File | Description |
-|-----------|------|-------------|
-| DB models | `core/db/tables.py` | SQLModel schema (Company, jobs, applications, etc.); PII fields use `core/db/crypto.py`'s `EncryptedString`, including `cv_profile.candidate_payload` (application answers). |
-| DB session | `core/db/session.py` | Engine/session management; `init_db` for dev/test, Alembic (`alembic/`) for migrations. |
-| Repository | `core/db/repository.py` | Query/persistence layer over the SQLModel tables. |
-| Models | `core/models.py` | Pydantic data models shared across the whole app (`CVProfile`, `JobPosting`, `ContactCandidate`, `EmailDraft`, ...). |
-| Storage | `core/storage.py` | Encrypted local JSON beside the DB; supports legacy plaintext reads and explicit migration. User-requested Markdown/ZIP exports are readable. |
-
-## Data flow (CV → job → draft)
+## From a CV to an application
 
 ```mermaid
 sequenceDiagram
-    participant User
-    participant UI as Streamlit UI
-    participant Facade as core/facade.py
-    participant CV as CVParser
-    participant LLM as LLM Client (Ollama/Groq)
-    participant Storage
-    participant DB as SQLite/Postgres
-
-    User->>UI: Upload CV (PDF/text)
-    UI->>CV: parse CV
-    CV->>LLM: extract structured data (+ recovered PDF hyperlinks)
-    LLM-->>CV: CVProfile JSON
-    CV-->>UI: validated profile, or error
-    UI->>Storage: save encrypted JSON
-    UI->>Facade: persist_cv
-    Facade->>DB: save profile
-
-    User->>UI: Ingest jobs (ATS/aggregator or search)
-    UI->>Facade: ingest_ats / ingest_aggregator
-    Facade-->>UI: IngestionResult
-
-    User->>UI: Refresh matches
-    UI->>Facade: refresh_matches(cv)
-    Note over Facade: dedup -> link companies -> salary -><br/>ghost score -> visa -> signals -> score
-    Facade-->>UI: ranked jobs with matched/missing keywords
-
-    User->>UI: Draft cover letter / email / tailor resume
-    UI->>Facade: cover_letter_for_job / tailor_for_job
-    Facade->>LLM: generate (grounded in CVProfile)
-    LLM-->>Facade: draft text
-    Note over Facade: assert_no_fabrication -\nraises rather than ship an invented claim
-    Facade-->>UI: draft + gaps report
+    actor You
+    participant App as app.py
+    participant Core as core services
+    participant DB as Database
+    You->>App: Build or import a CV
+    App->>Core: Validate
+    Core->>DB: Save encrypted
+    You->>App: Import jobs
+    App->>Core: Fetch from the source
+    Core->>DB: Add new jobs, update known ones
+    You->>App: Refresh matches
+    Core->>DB: Mark duplicates, enrich, score
+    DB-->>App: Ranked jobs with matched and missing skills
+    You->>App: Prepare an application
+    Core-->>App: Reordered CV, optional drafts
+    You->>App: Download files and record the application
 ```
 
-## Key design decisions
+## Rules the code must keep
 
-### Local LLM first, cloud as an explicit opt-in
-Ollama is the default for all inference. `CloudLLMClient` (Groq) exists
-because Ollama requires installing a separate runtime and pulling multi-GB
-model weights before the app does anything useful. Choosing the cloud
-provider sends prompt content (including CV/resume text) off the user's
-machine — surfaced in the sidebar UI, the class docstring, and
-`.env.example`. See ADR 0005 for the full reasoning and the guardrail
-deviation this represents.
+**Never invent.** Tailoring reorders skills and complete experience records; a
+guard rejects any other change. Cover letters and messages are checked for
+numbers, employers and links that the CV does not contain. The checks on free
+text are heuristics, so a person must still read every draft
+([#43](https://github.com/aaron-seq/CareerAgent/issues/43)).
 
-### Never fabricate
-Resume tailoring only reorders existing skills and complete experience
-records; its guard rejects changes to identity, education, summary, and
-experience details. Cover-letter generation preserves numeric boundaries,
-units, and decimal values when checking supporting metrics. Quoted job
-metrics require attribution and must occur in the prompt-visible text.
-Free-prose checks remain heuristic and require human review; they do not
-prove every statement is true. Company
-enrichment (`core/enrichment/company.py`) uses tri-state fields so *absence
-of data* is never rendered as a false negative (e.g. "does not sponsor
-visas").
+**Unknown is not "no".** Sponsorship, relocation, layoffs and similar facts have
+three states. A missing value is never shown or exported as a negative.
 
-### JSON-based LLM communication
-Every LLM call requests a JSON response for structured parsing with
-Pydantic validation, reliable extraction from unstructured text, and
-automatic retry with a stricter prompt on parse failure.
+**A person submits.** The extension fills a field only when its label, type and
+section agree on the meaning, marks what it left blank and never submits.
+Voluntary demographic answers need consent on export and again on import.
 
-### API-first job data
-Ingestion prefers official ATS/aggregator APIs and JSON-LD extraction
-(`core/ingestion/`, `core/fetching/`) over scraping. DuckDuckGo search
-(`core/job_finder.py`) remains as an explicitly-labeled fallback mode.
+**A score names its inputs.** Each saved score records the CV, the job content
+and the scoring version it came from. If any of them changed, the score is
+withheld until the next refresh.
 
-### Human-in-the-loop autofill
-The browser extension (`extension/`) fills form fields; it never submits.
-A human always reviews before applying. It answers a screening question only
-when the candidate's saved answer exists. Unknown questions stay blank and are
-outlined in amber. EEO answers require explicit opt-in on both the export and
-import side.
+**Local first.** Ollama is the default. Groq receives prompts, which can include
+CV text, only after the person selects it in that session
+([ADR 0005](docs/adr/0005-cloud-llm-provider-for-pii-work.md)).
 
-### Quality gates
-The UI displays quality checks for metrics, project links, company hooks,
-CTA, length, emojis, and bullets. Gmail draft creation separately rechecks
-MX, suppression, sender identity, postal address, opt-out, LIA, and quota,
-then exports the approved body with its footer. Successful Gmail exports
-are recorded in SQLite/Postgres so counters survive service/process restart.
-SQLite write locking and a Postgres transaction advisory lock serialize the
-final check and export record; only the SQLite path has integration coverage.
-The app does not send mail or control messages sent manually in Gmail.
+**Official sources first.** Imports use public APIs and JSON-LD. Page scraping is
+a labeled fallback that honors robots.txt.
 
-`CAREERAGENT_ENCRYPTION_KEY` overrides the local key file. Otherwise a key is
-published atomically at `CAREERAGENT_KEY_PATH` (default `.careeragent_key`)
-with mode 0600 and reused across processes. Keep it with database/data backups.
-Not every DB metadata field is encrypted; see [SECURITY.md](SECURITY.md) before
-hosted deployment.
+**Outreach is gated.** Creating a Gmail draft rechecks the recipient, opt-outs,
+sender identity, postal address, assessment note and daily limit for the exact
+text. Concurrent checks are serialized; only the SQLite path is tested.
 
-## Setup and operations
+**Writes are complete or absent.** Local files are written beside the target and
+swapped in. Database upgrades run in one transaction after a backup.
 
-See [quickstart](README.md#getting-started), [contributor checks](CONTRIBUTING.md),
-[operations and recovery](docs/OPERATIONS.md), and [dependency locks](requirements/locks/README.md).
-The component map above is the maintained module reference.
+## Storage and keys
+
+| What | Where | Encrypted |
+| --- | --- | --- |
+| CVs, application answers, contact email and phone, draft bodies | Database | Yes |
+| Names, links, subjects, notes, job data | Database | No ([#42](https://github.com/aaron-seq/CareerAgent/issues/42)) |
+| Saved drafts, CV copies, session recovery | `careeragent_data/` | Yes |
+| ZIP exports and downloads | Where you save them | No |
+
+The key is `CAREERAGENT_ENCRYPTION_KEY`, or a private file created on first use.
+[Operations](docs/OPERATIONS.md) covers backups and upgrades, and
+[SECURITY.md](SECURITY.md) lists what is not protected. SQLite is the supported
+database. Postgres works through Alembic but has no integration tests.
