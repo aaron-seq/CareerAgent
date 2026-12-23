@@ -4,8 +4,8 @@
 
 ## Connect an AI model
 
-You need a model only to import a PDF or text CV and to write drafts. Everything
-else works without one.
+You need a model only to import a PDF or text CV, write drafts, search the web
+for jobs or contacts, and use **Paste Job URL**. Everything else works without one.
 
 | | Local (Ollama) | Cloud (Groq) |
 | --- | --- | --- |

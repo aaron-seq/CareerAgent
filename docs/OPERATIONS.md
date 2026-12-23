@@ -14,8 +14,8 @@ settings and the [security policy](../SECURITY.md) for remaining risks.
 ZIP exports are readable personal data, not a replacement for that backup. They
 include local files, saved CVs, jobs, application records with the CV each one
 used, and workspace choices. If a stored file is damaged, the export continues
-and its `README.txt` names what is missing. Protect downloaded files and remove
-them when no longer needed.
+and its `README.txt` names what is missing. Each export also stays in
+`careeragent_data/exports/`; remove both copies when no longer needed.
 
 ## Upgrading
 
@@ -71,7 +71,9 @@ services:
 That existing host directory must be writable by UID 1000. Do not start with an
 empty replacement volume and assume the old records have been migrated.
 Compose uses `http://ollama:11434` internally, independently of a host-local
-`OLLAMA_BASE_URL` in `.env`. Gmail credentials are optional and are not mounted
+`OLLAMA_BASE_URL` in `.env`. From `.env` it passes on only `OLLAMA_MODEL`,
+`GROQ_API_KEY` and `CAREERAGENT_ENCRYPTION_KEY`; add others, such as the Adzuna
+keys, in the override file. Gmail credentials are optional and are not mounted
 by default; configure private mounts and `GMAIL_CREDENTIALS_PATH` /
 `GMAIL_TOKEN_PATH` explicitly when enabling Gmail.
 
@@ -104,11 +106,13 @@ integration tests yet, so back up the database and try it with a copy first.
 python -m scripts.send_digest --dry-run
 ```
 
-`--dry-run` prints the digest without sending it. Delivery needs Telegram or
-Discord settings from [`.env.example`](../.env.example). Invalid settings,
-database failures and rejected deliveries return a failure status; there are no
-automatic retries. Match scores refer to the CV used for the last refresh in the
-app, and a job that changed since then is listed without a score.
+`--dry-run` prints the digest without sending it. Delivery needs
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, or `DISCORD_WEBHOOK_URL`. Set these
+and `DATABASE_URL` in the environment: this command does not read `.env`.
+Invalid settings, database failures and rejected deliveries return a failure
+status; there are no automatic retries. Match scores refer to the CV used for
+the last refresh in the app, and a job that changed since then is listed without
+a score.
 
 `python -m scripts.fetch_datasets --uk` refreshes the UK visa sponsor list; see
 [enrichment datasets](../core/enrichment/data/README.md) for the US one. A failed
@@ -123,7 +127,7 @@ the original encryption key available, explicitly encrypt those artifacts:
 python - <<'PY'
 from dotenv import load_dotenv
 from core.storage import LocalStorage
-load_dotenv()
+load_dotenv(".env")
 print("Encrypted artifacts:", LocalStorage().encrypt_legacy_artifacts())
 PY
 ```

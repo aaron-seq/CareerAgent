@@ -18,7 +18,7 @@ should stay on a local LLM (Ollama), which needs local compute.
   `DATABASE_URL`; SQLite for local dev (ADR 0003).
 - **Scheduling:** **GitHub Actions cron** for periodic, network-only work — the
   daily digest (`.github/workflows/digest.yml` → `scripts/send_digest.py`). It
-  dry-runs when no delivery secret is set, so it's safe by default.
+  sends nothing when no delivery secret is set, so it's safe by default.
 - **Secrets:** provided as GitHub Actions / platform secrets
   (`CAREERAGENT_ENCRYPTION_KEY`, `DATABASE_URL`, delivery tokens); never
   committed.
