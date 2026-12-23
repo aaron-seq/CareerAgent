@@ -185,6 +185,7 @@ class TestExportWithUnreadableArtifacts:
         assert not set(damaged) & set(names)
         skipped, contents = readme.split("Contents:")
         assert "7 file(s) could not be read" in skipped
+        assert len(storage.export_skipped) == 7
         for name, content in damaged.items():
             assert name in skipped
             assert name not in contents
@@ -195,6 +196,7 @@ class TestExportWithUnreadableArtifacts:
         storage.save_email_draft(_email())
         with ZipFile(storage.create_export_zip()) as archive:
             assert "could not be read" not in archive.read("README.txt").decode()
+        assert storage.export_skipped == []
 
     def test_wrong_key_fails_instead_of_exporting_an_empty_bundle(
         self, tmp_path, monkeypatch

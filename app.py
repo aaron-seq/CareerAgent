@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -2789,10 +2790,16 @@ def page_export():
     st.divider()
 
     if st.button("Export All Data (ZIP)", type="primary"):
+        # An older file must not pass for the result of this attempt.
+        st.session_state.export_zip = None
         with st.spinner("Creating export bundle..."):
             try:
                 zip_path = facade.export_all_data(st.session_state.storage)
                 st.session_state.export_zip = Path(zip_path).read_bytes()
+                st.session_state.export_created = datetime.now()
+                st.session_state.export_skipped = len(
+                    st.session_state.storage.export_skipped
+                )
                 st.success("Your export is ready to download.")
             except Exception as exc:
                 _log_failure("Exporting all data", exc)
@@ -2801,6 +2808,17 @@ def page_export():
                     "storage folder and database, and the original encryption key."
                 )
     if st.session_state.get("export_zip") is not None:
+        skipped = st.session_state.export_skipped
+        if skipped:
+            st.warning(
+                f"This export is incomplete: {skipped} "
+                f"file{'' if skipped == 1 else 's'} could not be read. README.txt "
+                "in the ZIP names them. They are unchanged in your storage folder."
+            )
+        st.caption(
+            f"Created {st.session_state.export_created:%Y-%m-%d %H:%M}. Later changes "
+            "are not in it; export again to include them."
+        )
         st.download_button(
             "Download all data (ZIP)",
             data=st.session_state.export_zip,

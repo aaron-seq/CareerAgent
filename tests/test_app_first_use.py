@@ -1,5 +1,6 @@
 """First-use findings (issue #77) through real Streamlit reruns, no AI or network."""
 
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -333,6 +334,58 @@ def test_the_cv_saved_message_does_not_outlive_the_save(temp_db, tmp_path):
     assert any("Your CV is saved" in item.value for item in app.success)
     _find(app, "text_input", "Full name").set_value("Unsaved edit").run()
     assert not any("saved" in item.value for item in app.success)
+
+
+# -- Exporting -------------------------------------------------------------- #
+
+
+def _export_downloads(app):
+    return [
+        element.proto.label
+        for element in app.get("download_button")
+        if "all data" in element.proto.label
+    ]
+
+
+def test_an_export_says_when_it_was_made(temp_db, tmp_path):
+    app = _app(tmp_path, "export")
+    _click(app, "Export All Data (ZIP)")
+    assert _export_downloads(app)
+    _go(app, "pipeline")
+    _go(app, "export")
+    assert _export_downloads(app)
+    today = datetime.now().strftime("%Y-%m-%d")
+    assert any(
+        f"Created {today}" in item.value and "Later changes are not in it" in item.value
+        for item in app.caption
+    )
+
+
+def test_a_failed_export_does_not_offer_the_previous_one(
+    temp_db, tmp_path, monkeypatch
+):
+    app = _app(tmp_path, "export")
+    _click(app, "Export All Data (ZIP)")
+    monkeypatch.setattr(facade, "export_all_data", Mock(side_effect=OSError(RAW)))
+    _click(app, "Export All Data (ZIP)")
+    assert any("could not be created" in item.value for item in app.error)
+    assert _export_downloads(app) == []
+
+
+def test_an_incomplete_export_says_so_on_the_page(temp_db, tmp_path):
+    storage = LocalStorage(str(tmp_path / "storage"))
+    storage.save_email_draft(EmailDraft(subject="s", body="b", company="Alpha"))
+    damaged = tmp_path / "storage" / "email_drafts" / "damaged.json"
+    damaged.write_text('{"format": "careeragent', encoding="utf-8")
+    app = _app(tmp_path, "export")
+    _click(app, "Export All Data (ZIP)")
+    [warning] = [item.value for item in app.warning]
+    assert "1 file could not be read" in warning and "README.txt" in warning
+    assert _export_downloads(app)
+
+    damaged.unlink()
+    _click(app, "Export All Data (ZIP)")
+    assert not app.warning
 
 
 # -- Raw technical text ----------------------------------------------------- #
