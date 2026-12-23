@@ -8,6 +8,10 @@ secondaryBackgroundColor="#14161A"
 textColor="#E9E7E4"
 font="sans serif"
 
+[browser]
+# Streamlit would otherwise report usage to its own servers.
+gatherUsageStats=false
+
 [client]
 # This app runs on the person's own computer: hide "Deploy" and developer options.
 toolbarMode="viewer"
