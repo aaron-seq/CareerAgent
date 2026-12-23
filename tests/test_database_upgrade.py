@@ -29,7 +29,13 @@ from core.db.crypto import EncryptedString
 from core.models import CVProfile
 
 ROOT = Path(__file__).resolve().parents[1]
-REVISIONS = ["be8b1a8784fd", "cbb284f817e8", "3f1c2a9d7e45", "3c90c531157f"]
+REVISIONS = [
+    "be8b1a8784fd",
+    "cbb284f817e8",
+    "3f1c2a9d7e45",
+    "3c90c531157f",
+    "5d2f8a4c7b16",
+]
 
 
 def _config() -> Config:

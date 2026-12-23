@@ -13,8 +13,12 @@ from sqlalchemy import create_engine, inspect
 from sqlmodel import Session
 
 from alembic import command
+from core import facade
+from core.db import reset_engine
 from core.db.repository import JobRepository
 from core.fetching import extract_jsonld_jobs
+from core.models import JobPosting
+from core.normalize import compute_dedup_key
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -157,3 +161,208 @@ def test_jsonld_downgrade_keeps_ids_that_would_collide(monkeypatch, tmp_path):
         (1, "42"),
         (2, "example.com|globex|42"),
     ]
+
+
+def _add_application(db: Path, row_id: int, job_id: int | None, key: str, cv) -> None:
+    now = "2026-07-01 09:00:00.000000"
+    _run(
+        db,
+        "INSERT INTO application (id, job_id, job_dedup_key, cv_profile_id, status,"
+        " notes, created_at, updated_at) VALUES (?, ?, ?, ?, 'APPLIED', 'mine', ?, ?)",
+        *(row_id, job_id, key, cv, now, now),
+    )
+
+
+def _job_keys(db: Path) -> dict[int, tuple[str, str | None]]:
+    rows = _run(db, "SELECT id, dedup_key, source_id FROM job_posting")
+    return {row_id: (key, source_id) for row_id, key, source_id in rows}
+
+
+def _application_keys(db: Path) -> dict[int, str]:
+    return dict(_run(db, "SELECT id, job_dedup_key FROM application"))
+
+
+def _database_before_remote_regions(db: Path, cfg: Config) -> None:
+    command.upgrade(cfg, "5d2f8a4c7b16")
+    key = "engineer|acme|remote"
+    jobs: list[tuple] = [
+        (1, "lever", "a1", "Remote - US", key),
+        (2, "lever", "a2", "Remote (UK)", key),
+        (3, "lever", "a3", "Remote", key),
+        (4, "lever", "a4", "Berlin, Germany", "engineer|acme|berlin germany"),
+        (5, "lever", "a5", None, "engineer|acme|"),
+        # Pasted without a URL: the key is also the id. One of them was pasted
+        # with a URL, and one id only looks like the key of another job.
+        (6, "manual", key, "Remote - US", key),
+        (7, "manual", "https://example.com/7", "Remote - US", key),
+        (8, "lever", key, "Remote - UK", key),
+        # Both are plain "remote" now, so only one can have the id.
+        (
+            9,
+            "manual",
+            "engineer|acme|work from",
+            "Work from home",
+            "engineer|acme|work from",
+        ),
+        (
+            10,
+            "manual",
+            "engineer|acme|worldwide",
+            "Worldwide",
+            "engineer|acme|worldwide",
+        ),
+    ]
+    for row_id, source, source_id, location, dedup_key in jobs:
+        _add_job(
+            db,
+            id=row_id,
+            source=source,
+            source_id=source_id,
+            location=location,
+            dedup_key=dedup_key,
+        )
+    _add_application(db, 1, 1, key, 1)
+    _add_application(db, 2, 2, key, 2)
+    _add_application(db, 3, 3, key, 3)
+    _add_application(db, 4, 4, "engineer|acme|berlin germany", 1)
+    _add_application(db, 5, 99, key, 4)  # its job is gone
+    _add_application(db, 6, None, key, 5)
+    # The job was retitled after this application, which kept its own key.
+    _add_application(db, 7, 1, "developer|acme|remote", 1)
+    # Without a CV the constraint does not apply, and all of them move.
+    _add_application(db, 8, 1, key, None)
+    _add_application(db, 9, 1, key, None)
+    _add_application(db, 10, 9, "engineer|acme|work from", 6)
+    _add_application(db, 11, 10, "engineer|acme|worldwide", 6)
+    # Needs the key that application 13 has to give up first.
+    _add_application(db, 12, 9, "engineer|acme|work from", 7)
+    _add_application(db, 13, 1, key, 7)
+
+
+_JOB_KEYS = {
+    1: ("engineer|acme|remote us", "a1"),
+    2: ("engineer|acme|remote uk", "a2"),
+    3: ("engineer|acme|remote", "a3"),
+    4: ("engineer|acme|berlin germany", "a4"),
+    5: ("engineer|acme|", "a5"),
+    6: ("engineer|acme|remote us", "engineer|acme|remote us"),
+    7: ("engineer|acme|remote us", "https://example.com/7"),
+    8: ("engineer|acme|remote uk", "engineer|acme|remote"),
+    9: ("engineer|acme|remote", "engineer|acme|remote"),
+    10: ("engineer|acme|remote", "engineer|acme|worldwide"),
+}
+_APPLICATION_KEYS = {
+    1: "engineer|acme|remote us",
+    2: "engineer|acme|remote uk",
+    3: "engineer|acme|remote",
+    4: "engineer|acme|berlin germany",
+    5: "engineer|acme|remote",
+    6: "engineer|acme|remote",
+    7: "developer|acme|remote",
+    8: "engineer|acme|remote us",
+    9: "engineer|acme|remote us",
+    10: "engineer|acme|remote",
+    11: "engineer|acme|worldwide",
+    12: "engineer|acme|remote",
+    13: "engineer|acme|remote us",
+}
+
+
+def test_applications_follow_their_job_to_the_region_keys(monkeypatch, tmp_path):
+    db = tmp_path / "m.db"
+    cfg = _config(monkeypatch, db)
+    _database_before_remote_regions(db, cfg)
+    jobs, applications = _job_keys(db), _application_keys(db)
+    untouched = (
+        "SELECT id, job_id, cv_profile_id, status, notes, updated_at FROM application"
+    )
+    before = _run(db, untouched)
+
+    command.upgrade(cfg, "8e41b7c03f9a")
+    assert _job_keys(db) == _JOB_KEYS
+    assert _application_keys(db) == _APPLICATION_KEYS
+    assert _run(db, untouched) == before
+
+    # Running it on data that already has the new keys changes nothing.
+    command.stamp(cfg, "5d2f8a4c7b16")
+    command.upgrade(cfg, "8e41b7c03f9a")
+    assert (_job_keys(db), _application_keys(db)) == (_JOB_KEYS, _APPLICATION_KEYS)
+
+    command.downgrade(cfg, "5d2f8a4c7b16")
+    assert (_job_keys(db), _application_keys(db)) == (jobs, applications)
+
+
+def test_region_key_downgrade_keeps_applications_that_would_collide(
+    monkeypatch, tmp_path
+):
+    """One CV sent to the US and the UK role: the older key allows only one."""
+    db = tmp_path / "m.db"
+    cfg = _config(monkeypatch, db)
+    command.upgrade(cfg, "8e41b7c03f9a")
+    for row_id, region in ((1, "us"), (2, "uk")):
+        key = f"engineer|acme|remote {region}"
+        _add_job(
+            db,
+            id=row_id,
+            source="manual",
+            source_id=key,
+            location=f"Remote - {region.upper()}",
+            dedup_key=key,
+        )
+        _add_application(db, row_id, row_id, key, 1)
+
+    command.downgrade(cfg, "5d2f8a4c7b16")
+    old, kept = "engineer|acme|remote", "engineer|acme|remote uk"
+    assert _job_keys(db) == {1: (old, old), 2: (old, kept)}
+    assert _application_keys(db) == {1: old, 2: kept}
+
+    command.upgrade(cfg, "8e41b7c03f9a")
+    assert _application_keys(db) == {1: "engineer|acme|remote us", 2: kept}
+
+
+def test_region_key_migration_agrees_with_the_app(monkeypatch, tmp_path):
+    """Its frozen copy must produce the keys this version looks up."""
+    db = tmp_path / "m.db"
+    cfg = _config(monkeypatch, db)
+    command.upgrade(cfg, "5d2f8a4c7b16")
+    locations = [
+        *("Remote", "REMOTE – U.S.", "Remote in the United Kingdom", "Remote, IN"),
+        *("Anywhere", "work from home (EU)", "Remote - Österreich", "東京 / Remote"),
+        *("Remote: Canada and US only", "São Paulo", "San Francisco, CA, USA", ""),
+        *("Remote - Great Britain", "Globally remote", "Hybrid, Remote-friendly"),
+    ]
+    for row_id, location in enumerate(locations, start=1):
+        _add_job(db, id=row_id, source="x", location=location, title="C++ Développeur")
+
+    command.upgrade(cfg, "8e41b7c03f9a")
+    assert {row_id: key for row_id, (key, _) in _job_keys(db).items()} == {
+        row_id: compute_dedup_key("C++ Développeur", "Acme Corp", location)
+        for row_id, location in enumerate(locations, start=1)
+    }
+
+
+def test_stored_application_still_blocks_a_duplicate_after_the_app_upgrades(
+    monkeypatch, tmp_path
+):
+    """The app start applies the migration; the user's history keeps working."""
+    db = tmp_path / "m.db"
+    _database_before_remote_regions(db, _config(monkeypatch, db))
+    reset_engine()
+    try:
+        again = facade.add_to_pipeline(1, 1)
+        assert (again["ok"], again["application_id"]) == (False, 1)
+        assert facade.mark_applied(2, 2)["application_id"] == 2
+        # The application to the US role no longer stands in for the UK one.
+        assert facade.add_to_pipeline(2, 1)["ok"]
+
+        # Pasting a stored job again finds its row; another region is a new job.
+        def paste(location: str) -> int:
+            return facade.persist_manual_job(
+                JobPosting(title="Engineer", company="Acme Corp", location=location)
+            )
+
+        assert paste("Remote - US") == 6
+        assert paste("Work from home") == 9
+        assert paste("Remote - UK") not in _JOB_KEYS
+    finally:
+        reset_engine()

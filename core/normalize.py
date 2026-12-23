@@ -122,16 +122,18 @@ def normalize_title(title: str) -> str:
 
 
 def normalize_location(location: str | None) -> str:
-    """Normalize a location, treating remote variants as ``remote``."""
-    if not location:
-        return ""
-    cleaned = _clean(location)
-    if "remote" in cleaned or "anywhere" in cleaned:
-        return "remote"
+    """The location part of the dedup key.
+
+    A remote role keeps the region it is limited to: the US and the UK role of
+    one title are separate vacancies. Keys are stored, so changing any result
+    needs a migration that recomputes them (see revision 8e41b7c03f9a).
+    """
+    remote, words = location_scope(location)
+    if remote:
+        return " ".join(["remote", *words])
     # Keep only the first locality token group (city) to be forgiving of
     # "San Francisco, CA, USA" vs "San Francisco".
-    first = cleaned.split(" ")
-    return " ".join(first[:2]) if first else cleaned
+    return " ".join(_clean(location or "").split()[:2])
 
 
 def location_scope(location: str | None) -> tuple[bool, tuple[str, ...]]:
