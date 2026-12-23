@@ -9,6 +9,7 @@ import pytest
 from core import facade
 from core.db import get_session
 from core.db.repository import JobRepository
+from core.db.tables import JobPostingRow
 from core.matching import HashingEmbedder, service
 from core.models import CVProfile, Experience, JobPosting
 from scripts import send_digest
@@ -81,6 +82,23 @@ def test_changed_posting_invalidates_its_old_score(temp_db):
     card = facade.top_jobs(cv=_cv())[0]
     assert card["score_stale"] is False
     assert card["missing"] == ["rust"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"title": "Analyst"},
+        {"company": "Other"},
+        {"description": "Build Rust services."},
+        {"requirements": ["Rust"]},
+        {"nice_to_have": ["Rust"]},
+        {"tech_stack": ["Rust"]},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_every_scored_field_is_part_of_the_job_fingerprint(change):
+    changed = _job().model_copy(update=change)
+    assert service.job_fingerprint(changed) != service.job_fingerprint(_job())
 
 
 def test_reingesting_identical_content_keeps_the_score_current(temp_db):
@@ -244,6 +262,17 @@ def test_digest_scores_only_current_matches_and_says_so(temp_db):
     assert "no current match score" in other
     assert "% match" in facade.digest_rss(cv=_cv())
     assert "% match" not in facade.digest_rss(cv=_cv("Rust"))
+
+
+def test_newest_score_decides_the_cv_whatever_the_row_order():
+    def row(cv=None, scored_at=None):
+        provenance = {"provenance": {"cv": cv, "scored_at": scored_at}}
+        return JobPostingRow(match_explanation=provenance if cv else None)
+
+    old, new = row("old", "2026-01-01T00:00:00"), row("new", "2026-01-02T00:00:00")
+    assert service.last_scored_cv([row(), old, new]) == "new"
+    assert service.last_scored_cv([new, old, row()]) == "new"
+    assert service.last_scored_cv([row()]) is service.last_scored_cv([]) is None
 
 
 def test_headless_digest_uses_the_last_scored_cv_and_drops_outdated_scores(

@@ -141,10 +141,12 @@ def test_technologies_named_like_ordinary_words_are_still_recognized():
 
 
 def test_nothing_recognized_is_said_rather_than_invented():
-    result = score_job(CVProfile(skills=["Python"]), TEACHING, HashingEmbedder())
+    cv = CVProfile(skills=["Python"], summary="Teacher in a village school.")
+    result = score_job(cv, TEACHING, HashingEmbedder())
     assert result.matched_keywords == result.missing_keywords == []
     assert "No recognized skills" in result.note
     # Similarity is the only signal left, so it is the whole score.
+    assert result.semantic > 0
     assert result.score == round(100 * result.semantic, 1)
     assert score_job(CVProfile(), SOFTWARE, HashingEmbedder()).note is None
 
