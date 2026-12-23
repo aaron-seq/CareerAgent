@@ -15,9 +15,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..matching.embeddings import Embedder, cosine_similarity, get_embedder, tokenize
+from ..matching.embeddings import Embedder, cosine_similarity, get_embedder
 from ..matching.scoring import score_job
 from ..models import CVProfile, JobPosting
+from .assessment import candidate_skills
 
 
 @dataclass
@@ -66,7 +67,7 @@ def tailor_resume(
 
     # 1. Reorder skills: job-relevant ones first, order otherwise preserved.
     def is_relevant(skill: str) -> bool:
-        return bool(matched & set(tokenize(skill)))
+        return bool(matched & candidate_skills(CVProfile(skills=[skill]), matched))
 
     relevant = [s for s in cv.skills if is_relevant(s)]
     rest = [s for s in cv.skills if not is_relevant(s)]

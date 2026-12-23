@@ -16,8 +16,9 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlmodel import col, select
 
-from .alerting import build_digest
+from .alerting import Digest, build_digest
 from .analytics import compute_funnel, generate_interview_questions
+from .analytics import interview_prep_note as _interview_prep_note
 from .apply import answer_preview, build_answers, resolve_apply_url, resume_attachment
 from .candidate import CandidateProfile, compute_completeness
 from .contact_finder import create_manual_contact as _create_manual_contact
@@ -43,6 +44,7 @@ from .enrichment import (
     filter_remote,
     is_internship,
     is_new_grad,
+    matches_words,
 )
 from .fetching import PoliteFetcher, RobotsDisallowed, detect, extract_jsonld_jobs
 from .ingestion import (
@@ -64,7 +66,14 @@ from .ingestion import (
     TheMuseSource,
     WorkableSource,
 )
-from .matching import DedupService, ScoringService, get_embedder
+from .matching import (
+    DedupService,
+    ScoringService,
+    cv_fingerprint,
+    get_embedder,
+    rank_jobs,
+    stale_scores,
+)
 from .models import ContactCandidate, CVProfile, EmailDraft, JobPosting
 from .normalize import (
     compute_dedup_key,
@@ -549,7 +558,7 @@ def refresh_matches(cv: CVProfile) -> int:
         return ScoringService(session, embedder=embedder).score_all(cv)
 
 
-def top_jobs(
+def search_jobs(
     limit: int = 25,
     min_score: float = 0.0,
     remote_only: bool = False,
@@ -557,8 +566,28 @@ def top_jobs(
     new_grad_only: bool = False,
     internships_only: bool = False,
     sponsors_visa_only: bool = False,
-) -> list[dict[str, Any]]:
-    """Non-duplicate jobs, best match first, with optional filters applied."""
+    cv: CVProfile | None = None,
+    query: str = "",
+    location: str = "",
+    source: str = "",
+) -> dict[str, Any]:
+    """Non-duplicate jobs, best match first, filtered before ``limit`` applies.
+
+    Pass the active ``cv``: stored scores are shared by every session, so only
+    those computed from this CV and the current posting are shown, filtered or
+    ranked. Any other score is withheld and flagged ``score_stale``.
+
+    ``query`` (title, company, description) and ``location`` are plain text
+    searches in which every word must occur; a remote job also answers
+    "remote". ``source`` is one of the returned ``sources``. Returns:
+
+    - ``jobs``: at most ``limit`` cards
+    - ``total``: how many jobs pass the filters, shown or not
+    - ``available``: how many jobs there are without any filter
+    - ``stale_scores``: how many pass every filter except ``min_score`` but
+      hold an out-of-date score, which a minimum therefore hides
+    - ``sources``: every source among the available jobs
+    """
     with get_session() as session:
         rows = JobRepository(session).list(include_duplicates=False)
 
@@ -577,9 +606,23 @@ def top_jobs(
                 for r in rows
                 if normalize_company_name(r.company_name or "") not in blacklisted
             ]
+        available = len(rows)
+        sources = sorted({r.source for r in rows})
 
-        if min_score:
-            rows = filter_by_min_score(rows, min_score)
+        if source:
+            rows = [r for r in rows if r.source == source]
+        if location.strip():
+            rows = [
+                r
+                for r in rows
+                if matches_words(location, r.location, "remote" if r.remote else None)
+            ]
+        if query.strip():
+            rows = [
+                r
+                for r in rows
+                if matches_words(query, r.title, r.company_name, r.description)
+            ]
         if remote_only:
             rows = filter_remote(rows)
         if max_ghost_score is not None:
@@ -602,15 +645,36 @@ def top_jobs(
                 and getattr(companies.get(r.company_id), "sponsors_visa", False)
             ]
 
-        rows.sort(key=lambda r: r.match_score or 0, reverse=True)
-        return [
-            _job_to_dict(r, companies.get(r.company_id) if r.company_id else None)
-            for r in rows[:limit]
-        ]
+        stale = stale_scores(rows, cv_fingerprint(cv) if cv else None)
+        if min_score:
+            rows = filter_by_min_score(
+                [r for r in rows if r.id not in stale], min_score
+            )
+
+        return {
+            "jobs": [
+                _job_to_dict(
+                    r,
+                    companies.get(r.company_id) if r.company_id else None,
+                    stale.get(r.id),
+                )
+                for r in rank_jobs(rows, stale)[:limit]
+            ],
+            "total": len(rows),
+            "available": available,
+            "stale_scores": len(stale),
+            "sources": sources,
+        }
 
 
-def _job_to_dict(row, company=None) -> dict[str, Any]:
-    explanation = row.match_explanation or {}
+def top_jobs(limit: int = 25, **filters: Any) -> list[dict[str, Any]]:
+    """Just the cards of :func:`search_jobs`, which documents the filters."""
+    return search_jobs(limit=limit, **filters)["jobs"]
+
+
+def _job_to_dict(row, company=None, stale_reason: str | None = None) -> dict[str, Any]:
+    """A job card. A stale score is withheld, so no caller can show it as current."""
+    explanation = {} if stale_reason else row.match_explanation or {}
     return {
         "id": row.id,
         "title": row.title,
@@ -621,9 +685,12 @@ def _job_to_dict(row, company=None) -> dict[str, Any]:
         "source_id": row.source_id,
         "attribution": attribution_notice(row.source),
         "remote": row.remote,
-        "score": row.match_score,
+        "score": None if stale_reason else row.match_score,
+        "score_stale": stale_reason is not None,
+        "score_stale_reason": stale_reason,
         "matched": explanation.get("matched_keywords", []),
         "missing": explanation.get("missing_keywords", []),
+        "match_note": explanation.get("note"),
         "salary_min": row.salary_min,
         "salary_max": row.salary_max,
         "salary_currency": row.salary_currency,
@@ -883,22 +950,31 @@ def funnel() -> dict[str, Any]:
         }
 
 
-def digest_markdown(limit: int = 10) -> str:
+def _digest(cv: CVProfile | None, limit: int) -> Digest:
     with get_session() as session:
         rows = JobRepository(session).list(include_duplicates=False)
-        return build_digest(rows, limit=limit).to_markdown()
+        stale = stale_scores(rows, cv_fingerprint(cv) if cv else None)
+        return build_digest(rows, limit=limit, stale=stale)
 
 
-def digest_rss(limit: int = 10) -> str:
+def digest_markdown(limit: int = 10, cv: CVProfile | None = None) -> str:
+    """Top jobs as Markdown; only scores current for ``cv`` are quoted."""
+    return _digest(cv, limit).to_markdown()
+
+
+def digest_rss(limit: int = 10, cv: CVProfile | None = None) -> str:
     """The same digest as an RSS feed (for feed readers / static hosting)."""
-    with get_session() as session:
-        rows = JobRepository(session).list(include_duplicates=False)
-        return build_digest(rows, limit=limit).to_rss()
+    return _digest(cv, limit).to_rss()
 
 
 def interview_questions(job: JobPosting, limit: int = 10) -> list[str]:
     """Likely interview questions derived from the job description."""
     return generate_interview_questions(job, limit=limit)
+
+
+def interview_prep_note(job: JobPosting) -> str | None:
+    """A caveat to show beside questions that are not specific to this job."""
+    return _interview_prep_note(job)
 
 
 # --------------------------------------------------------------------------- #
