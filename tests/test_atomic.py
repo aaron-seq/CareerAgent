@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from core.atomic import atomic_write
+from core.db import crypto
 
 
 @pytest.mark.parametrize("previous", [None, b"old content"])
@@ -75,6 +76,20 @@ def test_real_short_write_reports_the_first_error(tmp_path, disk_full):
             file.write(b"y" * 1000)
     assert caught.value.__context__ is None
     assert list(tmp_path.iterdir()) == []
+
+
+def test_failed_key_write_leaves_no_key_fragment(tmp_path, monkeypatch, disk_full):
+    monkeypatch.delenv(crypto.ENV_KEY, raising=False)
+    monkeypatch.setenv("CAREERAGENT_KEY_PATH", str(tmp_path / ".careeragent_key"))
+    crypto._get_key.cache_clear()
+    try:
+        with disk_full(limit=10), pytest.raises(OSError):
+            crypto.encrypt("synthetic")
+        assert list(tmp_path.iterdir()) == []
+        # The next attempt creates a complete key.
+        assert crypto.decrypt(crypto.encrypt("synthetic")) == "synthetic"
+    finally:
+        crypto._get_key.cache_clear()
 
 
 def test_failed_cleanup_is_logged_without_hiding_the_write_error(
