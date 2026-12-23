@@ -123,15 +123,20 @@ class TestContactFinderLogging:
         llm.generate_json.return_value = ["q1", "q2"]
         finder = ContactFinder(llm)
         finder.ddgs = Mock()
-        finder.ddgs.text.side_effect = RuntimeError("rate limited")
+        # The search library puts the full request URL in its exceptions.
+        finder.ddgs.text.side_effect = [
+            RuntimeError("https://search.example.com/?q=Private+Company 202 Ratelimit"),
+            [],
+        ]
         caplog.set_level(logging.DEBUG, logger="core.contact_finder")
 
         with patch("core.contact_finder.time.sleep"):
-            assert finder.find_contacts("Acme", "Engineer") == []
+            assert finder.find_contacts("Private Company", "Engineer") == []
 
         records = _warnings(caplog, "core.contact_finder")
-        assert len(records) == 2
-        assert all(r.exc_info for r in records)
+        assert len(records) == 1
+        assert "RuntimeError" in records[0].getMessage()
+        assert "Private" not in _rendered(caplog)
 
 
 class TestJobFinderLogging:
