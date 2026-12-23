@@ -622,3 +622,33 @@ def test_a_refused_database_upgrade_says_why_and_offers_no_screen(
     assert "newer version of CareerAgent" in error and "Nothing was changed" in error
     assert not app.button and not app.text_input
     assert not (tmp_path / "storage" / "workspace.json").exists()
+
+
+# -- A cloud model that no longer exists (#17) ------------------------------- #
+
+
+def _connect_to_groq(monkeypatch, status, models):
+    response = Mock(status_code=status)
+    response.json.return_value = {"data": [{"id": model} for model in models]}
+    monkeypatch.setattr("core.llm.requests.get", Mock(return_value=response))
+    monkeypatch.setenv("GROQ_API_KEY", "synthetic-key")
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    app.radio(key="llm_provider").set_value("Groq (cloud, free tier)").run()
+    app.text_input(key="selected_cloud_model").set_value("retired-model").run()
+    next(b for b in app.button if b.label == "Connect AI").click().run()
+    assert not app.exception
+    assert app.session_state["llm_client"] is None
+    [error] = [item.value for item in app.error]
+    return error
+
+
+def test_a_retired_cloud_model_names_the_ones_to_choose(temp_db, monkeypatch):
+    error = _connect_to_groq(monkeypatch, 200, ["chat-b", "chat-a", "whisper-large"])
+    assert "retired-model" in error
+    assert "chat-a, chat-b" in error and "whisper" not in error
+    assert "GROQ_API_KEY" not in error  # the key was accepted
+
+
+def test_a_refused_cloud_key_is_not_blamed_on_the_model(temp_db, monkeypatch):
+    error = _connect_to_groq(monkeypatch, 401, [])
+    assert "GROQ_API_KEY" in error and "retired-model" not in error

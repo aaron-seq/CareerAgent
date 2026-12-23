@@ -643,10 +643,18 @@ def render_sidebar():
                         ):
                             st.session_state.llm_client = llm
                             st.success(f"Connected to {model}")
-                        elif use_cloud:
-                            st.error(
-                                "Groq or the selected model is unavailable. Check GROQ_API_KEY and the model."
-                            )
+                        elif isinstance(llm, CloudLLMClient):
+                            if llm.check_connection():
+                                st.error(
+                                    f"Groq does not offer the model '{model}' to your "
+                                    "key. Enter another one above."
+                                    f"{llm._available_models_hint()}"
+                                )
+                            else:
+                                st.error(
+                                    "Groq did not accept the connection. Check "
+                                    "GROQ_API_KEY and your internet connection."
+                                )
                         else:
                             st.error(
                                 f"Ollama or the selected model is unavailable. Start Ollama and run `ollama pull {model}`."
