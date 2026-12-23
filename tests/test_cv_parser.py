@@ -93,6 +93,18 @@ class TestTruncation:
         assert str(len(cv_text)) in warning.getMessage()
         assert "Private" not in caplog.text
 
+    def test_profile_keeps_text_the_model_did_not_see(self):
+        """Evidence checks search raw_text; a fact on the last page counts."""
+        llm = _llm_returning({"name": "A"})
+        cv_text = "x" * MAX_CV_CHARS + " Certified in Kubernetes"
+
+        profile = CVParser(llm).parse_text(cv_text, links=["https://example.com/me"])
+
+        assert "Certified in Kubernetes" in profile.raw_text
+        assert "https://example.com/me" in profile.raw_text
+        prompt = llm.generate_json.call_args.args[0]
+        assert "Certified in Kubernetes" not in prompt
+
     def test_complete_cv_reports_nothing_omitted_even_after_a_long_one(self, caplog):
         parser = CVParser(_llm_returning({"name": "A"}))
         assert parser.omitted_chars == 0

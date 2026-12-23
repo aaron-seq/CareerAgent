@@ -53,11 +53,13 @@ class CVParser:
         ``links`` carries URLs recovered from the PDF's annotation layer. They
         are appended *after* truncation so a long CV can never push the
         contact links out of the prompt. ``omitted_chars`` tells the caller how
-        much was cut, so a partly read CV is not presented as complete.
+        much was cut, so a partly read CV is not presented as complete. The
+        profile keeps the whole text, which later checks search for evidence.
         """
         if not cv_text or len(cv_text.strip()) < 50:
             raise ValueError("CV text is too short or empty")
 
+        whole_text = cv_text
         self.omitted_chars = max(0, len(cv_text) - MAX_CV_CHARS)
         if self.omitted_chars:
             logger.warning(
@@ -69,10 +71,12 @@ class CVParser:
 
         if links:
             listed = "\n".join(f"- {url}" for url in links)
-            cv_text += (
+            appendix = (
                 "\n\nDOCUMENT LINKS (real URLs behind the hyperlink labels above; "
                 "the visible text shows only labels such as 'Github'):\n" + listed
             )
+            cv_text += appendix
+            whole_text += appendix
 
         # Use LLM to extract structured data
         prompt = CV_PARSE_PROMPT.format(cv_text=cv_text)
@@ -82,7 +86,7 @@ class CVParser:
             logger.debug("Sending %d chars of CV text to the LLM", len(cv_text))
             cv_data = self.llm.generate_json(prompt, temperature=0.2)
             logger.debug("LLM response received and parsed")
-            cv_data["raw_text"] = cv_text
+            cv_data["raw_text"] = whole_text
 
             # Validate with Pydantic
             profile = CVProfile(**cv_data)
