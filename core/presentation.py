@@ -191,7 +191,9 @@ def plain(text: object) -> str:
     Postings, contacts and model replies are shown as written: "C* [Berlin]"
     keeps its characters, and nothing in them becomes formatting or an image.
     """
-    return re.sub(r"([\\`*_\[\]<>$~|])", r"\\\1", " ".join(str(text or "").split()))
+    line = re.sub(r"([\\`*_\[\]<>$~|])", r"\\\1", " ".join(str(text or "").split()))
+    # "- Remote", "# 2 Manager" and "1. Lead" would start a list or a heading.
+    return re.sub(r"^(\d+(?=[.)](?: |$))|(?=[-+#]))", r"\1\\", line)
 
 
 def link_problem(url: str) -> str | None:

@@ -12,6 +12,7 @@ from core.db import get_session
 from core.db.repository import JobRepository
 from core.llm import CloudLLMClient
 from core.models import ContactCandidate, CVProfile, JobPosting
+from core.presentation import plain
 from core.storage import LocalStorage
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
@@ -103,3 +104,22 @@ def test_a_drafted_letter_lists_gaps_as_written(screen):
     assert not app.exception
     assert not [value for value in _shown(app) if MARKUP in value]
     assert any("not evidenced" in value for value in _shown(app))
+
+
+@pytest.mark.parametrize(
+    ("title", "escaped"),
+    [
+        ("- Remote - Analyst", "\\- Remote - Analyst"),
+        ("+ Lead", "\\+ Lead"),
+        ("# 2 Manager", "\\# 2 Manager"),
+        ("1. Lead", "1\\. Lead"),
+        ("2) Lead", "2\\) Lead"),
+    ],
+)
+def test_a_title_cannot_start_a_list_or_a_heading(title, escaped):
+    assert plain(title) == escaped
+
+
+def test_ordinary_titles_get_no_backslash():
+    for title in ("Engineer - Remote", "3D Artist", "2.5D Artist", "C++ / C# Lead"):
+        assert plain(title) == title
