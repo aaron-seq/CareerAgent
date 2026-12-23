@@ -220,6 +220,7 @@ def _same_role(*locations: str | None) -> list[DedupItem]:
         ("Berlin", "Remote, Berlin"),
         ("San Jose, CA", "San Jose, Costa Rica"),
         ("Portland, OR", "Portland, ME"),
+        ("Kansas City, KS", "Kansas City, MO"),
         ("Germany", "Berlin, Germany"),
         ("東京", "大阪"),
         # An unknown location is not evidence that two vacancies are one.
@@ -304,6 +305,33 @@ def _posted(*jobs: tuple[str, str]) -> list[DedupItem]:
 def test_other_languages_and_scripts_are_not_duplicates(first, second):
     assert compute_duplicates(_posted((first, "Acme"), (second, "Acme"))) == {}
     assert compute_duplicates(_posted((first, "Acme"), (first, "Acme"))) == {2: 1}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Software Engineer I", "Software Engineer II"),
+        ("Senior Software Engineer 2", "Senior Software Engineer 3"),
+        ("Senior Product Designer", "Senior Product Designer III"),
+        ("UX Designer", "UI Designer"),
+        ("Senior Java Software Engineer", "Senior JavaScript Software Engineer"),
+        ("Enterprise Account Executive, EMEA", "Enterprise Account Executive, APAC"),
+    ],
+)
+def test_one_different_word_is_another_vacancy(first, second):
+    assert compute_duplicates(_posted((first, "Acme"), (second, "Acme"))) == {}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Backend Software Engineer", "Software Engineer - Backend"),
+        ("Software Engineer", "Software Engineers"),
+        ("Machine Learning Engineer", "Machine Learnning Engineer"),
+    ],
+)
+def test_word_order_and_spelling_do_not_make_another_vacancy(first, second):
+    assert compute_duplicates(_posted((first, "Acme"), (second, "Acme"))) == {2: 1}
 
 
 def test_employers_in_another_script_are_not_one_employer():

@@ -5,8 +5,8 @@ The same role often appears on 3-4 boards (Greenhouse + LinkedIn + Indeed +
 an aggregator). We collapse them with a two-tier rule:
 
 1. exact match on the normalized ``dedup_key`` (title|company|location), then
-2. a fuzzy fallback -- same normalized company and a high title similarity --
-   to catch "Senior SWE" vs "Senior Software Engineer".
+2. a fuzzy fallback -- same normalized company and the same title words, apart
+   from their order and small differences in spelling.
 
 Either way the full locations must agree. Hiding a separate vacancy costs its
 apply link, showing a duplicate costs a glance, so an unknown location matches
@@ -18,7 +18,9 @@ pointing at it.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
+from itertools import zip_longest
 
 from rapidfuzz import fuzz
 
@@ -86,7 +88,7 @@ def _shared_place(a: _Place, b: _Place) -> _Place | None:
     if a_remote or b_remote or not a_words or not b_words:
         return None
     short, full = sorted((a_words, b_words), key=len)
-    if short[0] == full[0] and set(short) <= set(full):
+    if short[0] == full[0] and Counter(short) <= Counter(full):
         return False, full
     return None
 
@@ -94,21 +96,14 @@ def _shared_place(a: _Place, b: _Place) -> _Place | None:
 def _similar_title(a: str, b: str, threshold: int) -> bool:
     """Whether two normalized titles are spellings of one.
 
-    The share of equal characters says little where a single one makes another
-    job: "C" and "C#", or most words in scripts such as Japanese.
+    The same words in any order, each spelled alike. Comparing whole titles
+    would call "Engineer I" and "Engineer II" one job, or "C" and "C#". In other
+    scripts even one character of a word can make another job.
     """
     if a == b:
         return True
-    languages = [
-        {word for word in title.split() if word.endswith(("plusplus", "sharp"))}
-        for title in (a, b)
-    ]
-    return (
-        a.isascii()
-        and b.isascii()
-        and languages[0] == languages[1]
-        and fuzz.token_sort_ratio(a, b) >= threshold
-    )
+    pairs = list(zip_longest(sorted(a.split()), sorted(b.split()), fillvalue=""))
+    return (a + b).isascii() and all(fuzz.ratio(x, y) >= threshold for x, y in pairs)
 
 
 def compute_duplicates(items: list[DedupItem], threshold: int = 90) -> dict[int, int]:
