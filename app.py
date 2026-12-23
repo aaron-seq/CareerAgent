@@ -3372,9 +3372,7 @@ def page_pipeline():
                     if result.errors:
                         st.error(discovery_problem(result.errors[0]))
                     else:
-                        st.success(
-                            f"Fetched {result.fetched}, stored {result.upserted} jobs."
-                        )
+                        st.success(_jobs_saved(result.upserted))
                         _score_imported_jobs()
                     for warning in getattr(result, "warnings", []):
                         st.warning(warning)

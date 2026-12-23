@@ -311,7 +311,7 @@ def test_a_scoring_failure_does_not_hide_a_successful_import(
     app = _app(tmp_path, page, cv_profile=PYTHON_CV)
     run_import(app)
     assert not app.exception
-    assert any("tored 250 job" in item.value for item in app.success)
+    assert any("Saved 250 jobs to Pipeline." in item.value for item in app.success)
     assert not app.error
     warnings = [item.value for item in app.warning]
     assert warning in warnings
