@@ -306,7 +306,10 @@ def _known_signals(text: str) -> set[str]:
 # no inferred skill evidence. Contrasts and sentence boundaries let independent
 # positive clauses count. This is a bounded guard, not semantic verification.
 _CLAUSE_BREAK = re.compile(
-    r"\n+|(?<=[.!?;])\s+|\b(?:but|however|whereas|although|yet)\b", re.IGNORECASE
+    r"\n+|(?<=[.!?;])\s+|\b(?:but|however|whereas|although|yet)\b"
+    # "Python and Docker, no degree required"
+    r"|[,(]\s*(?=no (?!longer\b))",
+    re.IGNORECASE,
 )
 _NEGATION = re.compile(
     r"\b(?:no|not|none|without|never|neither|nor|lack|lacks|lacking|"

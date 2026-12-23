@@ -252,3 +252,20 @@ def test_interview_prep_says_when_it_is_only_generic():
         q.startswith("Walk me through") for q in generate_interview_questions(TEACHING)
     )
     assert "general" in (facade.interview_prep_note(TEACHING) or "")
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Python and Docker, no degree required", ["python", "docker"]),
+        ("SQL and Excel (no prior experience needed)", ["sql", "excel"]),
+        ("Python, no Java", ["python"]),
+        # Still about the skills before the comma.
+        ("Java and Python, not required", []),
+        ("Java, no longer used", []),
+        ("No Java, Python or SQL needed", []),
+    ],
+)
+def test_a_closing_no_phrase_does_not_discard_the_skills_before_it(text, expected):
+    job = JobPosting(title="Analyst", company="Acme", description=text)
+    assert job_skills(job) == expected
