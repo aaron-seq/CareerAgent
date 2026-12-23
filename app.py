@@ -3566,6 +3566,8 @@ def _render_application_detail(board: dict, statuses: list):
                 ("Mark rejected", "rej", "rejected"),
                 ("Withdraw", "wd", "withdrawn"),
             ):
+                if status == "saved" and outcome == "rejected":
+                    continue  # nothing was sent, so core.tracking refuses this
                 st.button(
                     label,
                     key=f"detail_{key}_{app_id}",

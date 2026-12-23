@@ -178,7 +178,7 @@ def test_unsaved_notes_stay_with_their_own_application(temp_db, tmp_path, monkey
 def test_failed_status_change_is_reported_and_keeps_the_status(
     temp_db, tmp_path, monkeypatch, failure, control
 ):
-    app_id = _track()
+    app_id = _track("Engineer", "Synthetic", "applied")
     app = _app(tmp_path)
     monkeypatch.setattr(facade, "advance_application", Mock(**failure))
     app.button(key=f"{control}_{app_id}").click().run()
@@ -186,8 +186,8 @@ def test_failed_status_change_is_reported_and_keeps_the_status(
     assert any("status was not changed" in item.value for item in app.error)
     assert not any("/private" in item.value for item in app.error)
     assert not app.session_state["flash"]
-    assert _stored(app_id)[0] == "saved"
-    assert any("**Saved** (1)" in item.value for item in app.markdown)
+    assert _stored(app_id)[0] == "applied"
+    assert any("**Applied** (1)" in item.value for item in app.markdown)
 
 
 @FAILED_WRITES
@@ -202,6 +202,16 @@ def test_failed_rejection_from_the_reminder_panel_is_reported(
     assert not app.exception
     assert any("status was not changed" in item.value for item in app.error)
     assert _stored(app_id)[0] == "applied"
+
+
+def test_a_job_not_applied_for_yet_offers_withdraw_but_not_reject(temp_db, tmp_path):
+    """An employer cannot reject what was never sent, so that button always failed."""
+    app_id = _track()
+    app = _app(tmp_path)
+    assert f"detail_rej_{app_id}" not in {button.key for button in app.button}
+    app.button(key=f"detail_wd_{app_id}").click().run()
+    assert not app.exception and not app.error
+    assert _stored(app_id)[0] == "withdrawn"
 
 
 def test_a_stale_board_explains_the_real_stage_instead_of_moving(temp_db, tmp_path):
