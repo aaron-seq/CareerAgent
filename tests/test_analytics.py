@@ -87,12 +87,9 @@ def test_generate_interview_questions_from_jd():
     assert len(qs) == len(set(qs))  # de-duplicated
 
 
-def test_generate_interview_questions_falls_back_to_generic_when_jd_unstructured():
-    """Live-verified gap: real ATS ingestion never populates tech_stack /
-    requirements / problems (only raw ``description`` text), so real jobs get
-    only the generic behavioral questions -- no JD-specific ones. Pins that
-    documented behavior so a future JD-extraction fix has a test to update.
-    """
+def test_generate_interview_questions_stays_generic_when_nothing_is_recognized():
+    """Imported jobs carry only raw ``description`` text. When no known skill
+    appears in it, the questions stay behavioral instead of quoting filler."""
     job = JobPosting(
         title="Account Executive", company="GitLab", description="7000 chars of JD..."
     )

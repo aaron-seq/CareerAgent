@@ -18,6 +18,7 @@ from sqlmodel import col, select
 
 from .alerting import Digest, build_digest
 from .analytics import compute_funnel, generate_interview_questions
+from .analytics import interview_prep_note as _interview_prep_note
 from .apply import answer_preview, build_answers, resolve_apply_url, resume_attachment
 from .candidate import CandidateProfile, compute_completeness
 from .contact_finder import create_manual_contact as _create_manual_contact
@@ -689,6 +690,7 @@ def _job_to_dict(row, company=None, stale_reason: str | None = None) -> dict[str
         "score_stale_reason": stale_reason,
         "matched": explanation.get("matched_keywords", []),
         "missing": explanation.get("missing_keywords", []),
+        "match_note": explanation.get("note"),
         "salary_min": row.salary_min,
         "salary_max": row.salary_max,
         "salary_currency": row.salary_currency,
@@ -968,6 +970,11 @@ def digest_rss(limit: int = 10, cv: CVProfile | None = None) -> str:
 def interview_questions(job: JobPosting, limit: int = 10) -> list[str]:
     """Likely interview questions derived from the job description."""
     return generate_interview_questions(job, limit=limit)
+
+
+def interview_prep_note(job: JobPosting) -> str | None:
+    """A caveat to show beside questions that are not specific to this job."""
+    return _interview_prep_note(job)
 
 
 # --------------------------------------------------------------------------- #
