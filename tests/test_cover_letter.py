@@ -139,6 +139,19 @@ class TestGenerateCoverLetter:
         assert report.word_count > 0
         assert any("70%" in m for m in report.cited_metrics)
 
+    def test_gaps_are_plain_text(self):
+        """The screen renders gaps as Markdown."""
+        llm = Mock()
+        llm.generate_json.return_value = {
+            "letter": "At Baker Hughes I built document automation.",
+            "gaps": ["![Go](https://example.com/a?b=c)", "C++ <https://example.com>"],
+        }
+        _letter, report = generate_cover_letter(llm, _cv(), _job())
+        assert report.gaps == [
+            "!Go(https://example.com/a?b=c)",
+            "C++ https://example.com",
+        ]
+
     def test_empty_letter_fails_rather_than_returning_blank(self):
         llm = Mock()
         llm.generate_json.return_value = {"letter": "   ", "gaps": []}
