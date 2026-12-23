@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -20,6 +21,7 @@ from ..ingestion.aggregators import _parse_date
 from ..ingestion.ats import html_to_text
 from ..ingestion.base import FetchedJob
 from ..models import JobPosting
+from ..normalize import normalize_company_name
 
 SOURCE = "jsonld"
 
@@ -107,6 +109,28 @@ def _extract_salary(
     return None, None, currency
 
 
+def _source_id(obj: dict, job: JobPosting) -> Optional[str]:
+    """The employer's own posting id, or None when the page gives none.
+
+    ``identifier`` is only unique within one employer, and every page shares the
+    single ``jsonld`` source, so the site and employer are part of the id. Rows
+    stored before that were rewritten by migration ``5d2f8a4c7b16``.
+    """
+    identifier = obj.get("identifier")
+    if isinstance(identifier, list):
+        identifier = identifier[0] if identifier else None
+    if isinstance(identifier, dict):
+        identifier = identifier.get("value")
+    if not isinstance(identifier, (str, int, float)) or not str(identifier).strip():
+        return None
+    try:
+        host = urlsplit(job.url or "").hostname or ""
+    except ValueError:  # malformed URL in the page's own data
+        host = ""
+    employer = normalize_company_name(job.company) or job.company.casefold().strip()
+    return "|".join([host.removeprefix("www."), employer, str(identifier).strip()])
+
+
 def extract_jsonld_jobs(html: str, page_url: str | None = None) -> list[FetchedJob]:
     """Return every JobPosting found in the page's JSON-LD blocks."""
     results: list[FetchedJob] = []
@@ -127,9 +151,7 @@ def extract_jsonld_jobs(html: str, page_url: str | None = None) -> list[FetchedJ
             FetchedJob(
                 job=job,
                 source=SOURCE,
-                source_id=str(obj.get("identifier", {}).get("value"))
-                if isinstance(obj.get("identifier"), dict)
-                else (str(obj.get("identifier")) if obj.get("identifier") else None),
+                source_id=_source_id(obj, job),
                 remote=remote or bool(location and "remote" in location.lower()),
                 salary_min=smin,
                 salary_max=smax,

@@ -4,27 +4,36 @@ from __future__ import annotations
 
 import os
 
-from sqlalchemy import engine_from_config, pool
+from dotenv import dotenv_values
+from sqlalchemy import create_engine, pool
+from sqlalchemy.engine import Connection
 from sqlmodel import SQLModel
 
 from alembic import context
 
 # Import the models package so every table registers on SQLModel.metadata.
 from core.db import tables  # noqa: F401
+from core.db.upgrade import record_missing_revision
 
 config = context.config
-
-# Runtime DATABASE_URL wins over the placeholder in alembic.ini.
-database_url = os.environ.get("DATABASE_URL")
-if database_url:
-    config.set_main_option("sqlalchemy.url", database_url)
-
 target_metadata = SQLModel.metadata
+
+
+def database_url() -> str:
+    """The database the app itself would open: environment, then ``.env``.
+
+    ``.env`` is read without loading its other settings into the process; the
+    alembic.ini value is only the default local file.
+    """
+    url = os.environ.get("DATABASE_URL")
+    if url is None:
+        url = dotenv_values().get("DATABASE_URL")
+    return url or config.get_main_option("sqlalchemy.url") or ""
 
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=config.get_main_option("sqlalchemy.url"),
+        url=database_url(),
         target_metadata=target_metadata,
         literal_binds=True,
         render_as_batch=True,
@@ -34,21 +43,36 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def run_migrations_online() -> None:
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
+def run_migrations(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        render_as_batch=True,  # required for SQLite ALTER support
+        compare_type=True,
     )
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            render_as_batch=True,  # required for SQLite ALTER support
-            compare_type=True,
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def run_migrations_online() -> None:
+    # The app passes its own connection, already inside its transaction.
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        run_migrations(connection)
+        return
+    engine = create_engine(database_url(), poolclass=pool.NullPool)
+    with engine.connect() as connection:
+        # A SQLite file from an older app has tables but no recorded revision;
+        # without one, ``upgrade`` would try to create them again.
+        running = getattr(config.cmd_opts, "cmd", None)
+        if (
+            engine.dialect.name == "sqlite"
+            and running
+            and running[0].__name__ == ("upgrade")
+        ):
+            record_missing_revision(connection)
+        connection.commit()
+        run_migrations(connection)
 
 
 if context.is_offline_mode():

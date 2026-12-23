@@ -354,6 +354,25 @@ class TestLocalStorage:
             jobs = [n for n in archive.namelist() if n.startswith("job_postings/")]
         assert len(jobs) == 1
 
+    def test_backup_named_by_an_older_version_is_exported_once(self, temp_storage):
+        """File names hold the key; those written before it knew regions differ."""
+        us, uk = (
+            JobPosting(title="Dev", company="Beta", location=f"Remote - {region}")
+            for region in ("US", "UK")
+        )
+        old_name = temp_storage._job_posting_path("Dev", "Beta", "Remote")
+        temp_storage._write_encrypted(old_name, us.model_dump())
+        os.utime(old_name, (1, 1))
+        temp_storage.save_job_posting(us)
+        temp_storage.save_job_posting(uk)
+        with ZipFile(temp_storage.create_export_zip()) as archive:
+            exported = sorted(
+                json.loads(archive.read(name))["location"]
+                for name in archive.namelist()
+                if name.startswith("job_postings/")
+            )
+        assert exported == ["Remote - UK", "Remote - US"]
+
     def test_export_zip_includes_extra_entries_and_manifest(self, temp_storage):
         from zipfile import ZipFile
 
