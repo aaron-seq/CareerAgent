@@ -163,6 +163,26 @@ def test_jsonld_downgrade_keeps_ids_that_would_collide(monkeypatch, tmp_path):
     ]
 
 
+def test_jsonld_upgrade_leaves_an_id_that_another_row_already_has(
+    monkeypatch, tmp_path
+):
+    """An older app, used after a downgrade, can bring both forms together."""
+    db = tmp_path / "m.db"
+    cfg = _config(monkeypatch, db)
+    command.upgrade(cfg, "3c90c531157f")
+    for row_id, source_id in ((1, "42"), (2, "example.com|acme|42")):
+        _add_job(
+            db,
+            id=row_id,
+            source="jsonld",
+            source_id=source_id,
+            url="https://example.com/1",
+        )
+    before = _run(db, "SELECT id, source_id FROM job_posting ORDER BY id")
+    command.upgrade(cfg, "5d2f8a4c7b16")
+    assert _run(db, "SELECT id, source_id FROM job_posting ORDER BY id") == before
+
+
 def _add_application(db: Path, row_id: int, job_id: int | None, key: str, cv) -> None:
     now = "2026-07-01 09:00:00.000000"
     _run(
