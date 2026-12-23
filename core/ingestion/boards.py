@@ -12,8 +12,7 @@ itself. :data:`ATTRIBUTION` carries the notice the UI renders per source.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 import httpx
 
@@ -39,7 +38,7 @@ ATTRIBUTION = {
 }
 
 
-def _from_epoch(value) -> Optional[datetime]:
+def _from_epoch(value) -> datetime | None:
     """Several boards publish dates as integer unix seconds, not strings.
 
     Returns an *aware* UTC datetime, deliberately. Bare
@@ -51,12 +50,12 @@ def _from_epoch(value) -> Optional[datetime]:
     if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
         return None
     try:
-        return datetime.fromtimestamp(value, tz=timezone.utc)
+        return datetime.fromtimestamp(value, tz=UTC)
     except (OSError, OverflowError, ValueError):
         return None
 
 
-def _positive(value) -> Optional[float]:
+def _positive(value) -> float | None:
     """Boards use 0 (not null) to mean "no salary given"."""
     try:
         num = float(value)
@@ -65,7 +64,7 @@ def _positive(value) -> Optional[float]:
     return num if num > 0 else None
 
 
-def _first(value) -> Optional[str]:
+def _first(value) -> str | None:
     """First entry of a field that is *usually* a list but sometimes isn't.
 
     Arbeitnow's ``job_types`` is a PHP array serialized to JSON, so a sparse

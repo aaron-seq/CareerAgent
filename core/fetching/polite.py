@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Optional
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -32,7 +32,7 @@ class RobotsDisallowed(Exception):
 
 @dataclass
 class PoliteFetcher:
-    client: Optional[httpx.Client] = None
+    client: httpx.Client | None = None
     min_interval: float = 1.0
     max_retries: int = 3
     user_agent: str = USER_AGENT

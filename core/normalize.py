@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 _WS = re.compile(r"\s+")
 _NON_ALNUM = re.compile(r"[^a-z0-9 ]+")
@@ -74,7 +74,7 @@ def utc_now() -> datetime:
     and returns aware UTC, so values from here compare cleanly with rows read
     back from the database.
     """
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def ensure_utc(value: datetime) -> datetime:
@@ -87,8 +87,8 @@ def ensure_utc(value: datetime) -> datetime:
     subtraction -- mixing naive and aware values raises ``TypeError``.
     """
     if value.tzinfo is None or value.utcoffset() is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _clean(text: str) -> str:

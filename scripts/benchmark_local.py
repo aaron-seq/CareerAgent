@@ -15,7 +15,7 @@ import statistics
 import time
 import tracemalloc
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +89,7 @@ def run_benchmark(iterations: int = 30) -> dict[str, Any]:
             "separate_python_allocation_peak_bytes": peak,
         }
     return {
-        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "recorded_at": datetime.now(UTC).isoformat(),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "scope": "Warmed single-process offline synthetic workloads; shared machine; no speedup or hosted-load claim",

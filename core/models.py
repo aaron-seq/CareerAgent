@@ -4,7 +4,6 @@ All type-safe data structures for CV, jobs, contacts, emails, WhatsApp
 """
 
 from datetime import datetime
-from typing import List, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -15,9 +14,9 @@ class Experience(BaseModel):
     title: str
     company: str
     duration: str
-    achievements: List[str] = []
-    metrics: List[str] = []
-    technologies: List[str] = []
+    achievements: list[str] = []
+    metrics: list[str] = []
+    technologies: list[str] = []
 
 
 class Project(BaseModel):
@@ -25,26 +24,26 @@ class Project(BaseModel):
 
     name: str
     description: str
-    technologies: List[str] = []
-    link: Optional[str] = None
-    github: Optional[str] = None
-    impact: Optional[str] = None
+    technologies: list[str] = []
+    link: str | None = None
+    github: str | None = None
+    impact: str | None = None
 
 
 class CVProfile(BaseModel):
     """Parsed CV structure with all extracted information"""
 
-    name: Optional[str] = None
-    email: Optional[str] = None
-    phone: Optional[str] = None
-    linkedin: Optional[str] = None
-    github: Optional[str] = None
-    portfolio: Optional[str] = None
-    summary: Optional[str] = None
-    experiences: List[Experience] = []
-    projects: List[Project] = []
-    skills: List[str] = []
-    education: List[str] = []
+    name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    linkedin: str | None = None
+    github: str | None = None
+    portfolio: str | None = None
+    summary: str | None = None
+    experiences: list[Experience] = []
+    projects: list[Project] = []
+    skills: list[str] = []
+    education: list[str] = []
     raw_text: str = ""
 
 
@@ -53,15 +52,15 @@ class JobPosting(BaseModel):
 
     title: str
     company: str
-    location: Optional[str] = None
-    url: Optional[str] = None
+    location: str | None = None
+    url: str | None = None
     description: str = ""
-    requirements: List[str] = []
-    nice_to_have: List[str] = []
-    tech_stack: List[str] = []
-    problems: List[str] = []
-    benefits: List[str] = []
-    salary_range: Optional[str] = None
+    requirements: list[str] = []
+    nice_to_have: list[str] = []
+    tech_stack: list[str] = []
+    problems: list[str] = []
+    benefits: list[str] = []
+    salary_range: str | None = None
     relevance_score: float = 0.0
 
 
@@ -69,10 +68,10 @@ class ContactCandidate(BaseModel):
     """Potential contact person with email confidence"""
 
     name: str
-    role: Optional[str] = None
-    email: Optional[str] = None
+    role: str | None = None
+    email: str | None = None
     email_confidence: str = "unknown"  # confirmed, guessed, unknown
-    linkedin: Optional[str] = None
+    linkedin: str | None = None
     source: str = ""
     confidence_score: float = 0.0
 
@@ -80,12 +79,12 @@ class ContactCandidate(BaseModel):
 class PersonalizationPlan(BaseModel):
     """Strategic plan for email personalization"""
 
-    anchor_project: Optional[Project] = None
+    anchor_project: Project | None = None
     technical_hook: str = ""
     impact_hook: str = ""
     company_hook: str = ""
-    shared_technologies: List[str] = []
-    relevant_metrics: List[str] = []
+    shared_technologies: list[str] = []
+    relevant_metrics: list[str] = []
     angle: str = "technical"  # technical, impact, product
 
 
@@ -94,14 +93,14 @@ class EmailDraft(BaseModel):
 
     subject: str
     body: str
-    recipient_email: Optional[str] = None
-    recipient_name: Optional[str] = None
+    recipient_email: str | None = None
+    recipient_name: str | None = None
     job_title: str = ""
     company: str = ""
-    personalization_plan: Optional[PersonalizationPlan] = None
+    personalization_plan: PersonalizationPlan | None = None
     word_count: int = 0
     created_at: datetime = Field(default_factory=datetime.now)
-    gmail_draft_id: Optional[str] = None
+    gmail_draft_id: str | None = None
 
     @model_validator(mode="after")
     def calculate_word_count(self):
@@ -116,7 +115,7 @@ class WhatsAppDraft(BaseModel):
 
     message: str
     click_to_chat_url: str
-    recipient_phone: Optional[str] = None
+    recipient_phone: str | None = None
     job_title: str = ""
     company: str = ""
     character_count: int = 0
@@ -141,7 +140,7 @@ class QualityCheck(BaseModel):
     no_emojis: bool = False
     no_bullet_dashes: bool = False
     score: float = 0.0
-    issues: List[str] = []
+    issues: list[str] = []
     passed: bool = False
 
     @model_validator(mode="after")
@@ -165,7 +164,7 @@ class SearchQuery(BaseModel):
     """Job search query with filters"""
 
     query: str
-    location: Optional[str] = None
+    location: str | None = None
     remote: bool = False
-    last_n_days: Optional[int] = 30
+    last_n_days: int | None = 30
     max_results: int = 20

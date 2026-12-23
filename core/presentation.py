@@ -15,8 +15,9 @@ Enrichment fields are tri-state (``None`` = unknown): only an explicit
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Any, Iterable, Mapping, Optional, Union
+from typing import Any
 from urllib.parse import urlsplit
 
 from .llm import LLMAdvice, LLMError
@@ -30,10 +31,10 @@ _CURRENCY_SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€"}
 
 
 def format_salary(
-    minimum: Optional[float],
-    maximum: Optional[float] = None,
-    currency: Optional[str] = None,
-) -> Optional[str]:
+    minimum: float | None,
+    maximum: float | None = None,
+    currency: str | None = None,
+) -> str | None:
     """``"$120k–150k"``, or ``None`` when there is nothing worth showing."""
     if not minimum and not maximum:
         return None
@@ -51,8 +52,8 @@ def format_salary(
 
 
 def format_relative_date(
-    value: Union[datetime, str, None], now: Optional[datetime] = None
-) -> Optional[str]:
+    value: datetime | str | None, now: datetime | None = None
+) -> str | None:
     """``"today"`` / ``"3 days ago"`` / ``"2 months ago"``.
 
     Accepts a datetime or an ISO string (as facade dicts carry it); naive
@@ -82,7 +83,7 @@ def format_relative_date(
     return f"{months} month{'s' if months > 1 else ''} ago"
 
 
-def job_chips(job: dict[str, Any], now: Optional[datetime] = None) -> list[str]:
+def job_chips(job: dict[str, Any], now: datetime | None = None) -> list[str]:
     """The short facts worth showing on a job card, in priority order."""
     chips: list[str] = []
     if job.get("remote"):
@@ -113,7 +114,7 @@ def risk_notes(job: dict[str, Any]) -> list[str]:
     return notes
 
 
-def amount_text(value: Optional[float]) -> str:
+def amount_text(value: float | None) -> str:
     """A stored pay amount as it was typed: ``130000``, not ``130000.0``."""
     if value is None:
         return ""
@@ -182,7 +183,7 @@ def application_details_problem(errors: Iterable[Mapping[str, Any]]) -> str:
     return " ".join(dict.fromkeys(problems))
 
 
-def link_problem(url: str) -> Optional[str]:
+def link_problem(url: str) -> str | None:
     """Why a typed link cannot be opened, or ``None`` when it looks usable."""
     try:
         parsed = urlsplit((url or "").strip())
@@ -194,7 +195,7 @@ def link_problem(url: str) -> Optional[str]:
     return "Enter the full web link, starting with https://"
 
 
-def discovery_problem(error: Optional[str]) -> str:
+def discovery_problem(error: str | None) -> str:
     """Next step after a careers page or job board gave no jobs."""
     text = (error or "").lower()
     if "robots.txt" in text:
@@ -240,7 +241,7 @@ def discovery_problem(error: Optional[str]) -> str:
     )
 
 
-def _llm_failure(exc: Optional[BaseException]) -> Optional[LLMError]:
+def _llm_failure(exc: BaseException | None) -> LLMError | None:
     """The model failure behind ``exc``, which callers often wrap in their own."""
     while exc is not None and not isinstance(exc, LLMError):
         exc = exc.__cause__ or exc.__context__

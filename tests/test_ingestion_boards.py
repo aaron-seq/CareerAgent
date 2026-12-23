@@ -11,7 +11,7 @@ actually emit. All HTTP is mocked -- no live calls in CI, per CLAUDE.md.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -558,8 +558,8 @@ def test_offset_bearing_board_date_is_converted_to_utc_not_just_stripped(session
     session.commit()
 
     stored = JobRepository(session).list()[0].date_posted
-    assert stored == datetime(2026, 7, 31, 18, 30, 0, tzinfo=timezone.utc)
-    assert stored != datetime(2026, 8, 1, 0, 0, 0, tzinfo=timezone.utc), (
+    assert stored == datetime(2026, 7, 31, 18, 30, 0, tzinfo=UTC)
+    assert stored != datetime(2026, 8, 1, 0, 0, 0, tzinfo=UTC), (
         "tzinfo stripped, not converted"
     )
     assert stored.utcoffset() == timedelta(0), "the column reads back aware UTC"
@@ -594,7 +594,7 @@ def test_epoch_board_date_is_utc_not_machine_local_time(session):
     session.commit()
 
     stored = JobRepository(session).list()[0].date_posted
-    assert stored == datetime(2026, 8, 26, 17, 40, 24, tzinfo=timezone.utc)
+    assert stored == datetime(2026, 8, 26, 17, 40, 24, tzinfo=UTC)
     assert stored.utcoffset() == timedelta(0)
 
 

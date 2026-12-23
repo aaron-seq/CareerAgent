@@ -9,8 +9,10 @@ session or the schema directly.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Callable, Optional
+from itertools import pairwise
+from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import func, text
@@ -285,7 +287,7 @@ def persist_cv(profile: CVProfile) -> int:
         return row.id
 
 
-def load_cv(cv_id: int) -> Optional[CVProfile]:
+def load_cv(cv_id: int) -> CVProfile | None:
     with get_session() as session:
         return CVRepository(session).get(cv_id)
 
@@ -354,7 +356,7 @@ def save_candidate_profile(
     return {"ok": True, "cv_id": cv_id}
 
 
-def load_candidate_profile(cv_id: int) -> Optional[CandidateProfile]:
+def load_candidate_profile(cv_id: int) -> CandidateProfile | None:
     """The answers saved for a CV; all-unknown if none yet, None if no CV."""
     init_persistence()
     with get_session() as session:
@@ -391,7 +393,7 @@ def _validation_message(exc: ValidationError) -> str:
     return application_details_problem(exc.errors())
 
 
-def job_for_drafting(job_id: int) -> Optional[JobPosting]:
+def job_for_drafting(job_id: int) -> JobPosting | None:
     """Load a persisted API job using the same domain model as pasted jobs."""
     with get_session() as session:
         row = JobRepository(session).get(job_id)
@@ -505,7 +507,7 @@ def aggregator_supports_keywords(provider: str) -> bool:
     return provider.lower() in _KEYWORD_PARAM
 
 
-def attribution_notice(provider: str) -> Optional[str]:
+def attribution_notice(provider: str) -> str | None:
     """The attribution text the UI must display for this source, if any."""
     return ATTRIBUTION.get(provider.lower())
 
@@ -990,7 +992,7 @@ def export_all_data(storage: LocalStorage) -> str:
     return storage.create_export_zip(extra=extra)
 
 
-def _iso(value: Optional[datetime]) -> Optional[str]:
+def _iso(value: datetime | None) -> str | None:
     return ensure_utc(value).isoformat() if value else None
 
 
@@ -1017,7 +1019,7 @@ def funnel() -> dict[str, Any]:
             "withdrawn": f.withdrawn,
             "conversion": {
                 f"{a.value}_to_{b.value}": f.conversion(a, b)
-                for a, b in zip(ladder, ladder[1:])
+                for a, b in pairwise(ladder)
             },
         }
 

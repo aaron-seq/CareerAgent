@@ -8,11 +8,7 @@ line-length = 88
 extend-exclude = ["careeragent_data", "*.md"]
 
 [tool.ruff.lint]
-# Phase 0 baseline gate: pyflakes (F), pycodestyle (E/W), isort (I).
-# Follow-up (tracked in PROGRESS.md): enable pyupgrade (UP) and
-# flake8-bugbear (B) once their fixes (typing.List -> list, raise ... from)
-# are applied module by module.
-select = ["E", "F", "W", "I"]
+select = ["E", "F", "W", "I", "UP", "B"]
 ignore = [
     "E501",  # line length is enforced by the formatter, not the linter
 ]

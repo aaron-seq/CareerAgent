@@ -10,10 +10,11 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -3395,7 +3396,7 @@ def page_pipeline():
     # a notes box rendered inside a column here comes out 94px wide.
     visible_statuses = [status for status in statuses if status != "withdrawn"]
     cols = st.columns(len(visible_statuses))
-    for col, status in zip(cols, visible_statuses):
+    for col, status in zip(cols, visible_statuses, strict=True):
         with col:
             cards = board.get(status, [])
             st.markdown(f"**{status.title()}** ({len(cards)})")

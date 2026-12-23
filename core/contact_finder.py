@@ -6,7 +6,6 @@ Generates email permutations when exact email not found
 import logging
 import re
 import time
-from typing import List, Optional
 
 from duckduckgo_search import DDGS
 
@@ -118,7 +117,7 @@ class ContactFinder:
 
     def find_contacts(
         self, company_name: str, job_title: str, max_results: int = 5
-    ) -> List[ContactCandidate]:
+    ) -> list[ContactCandidate]:
         """Search for potential contacts at company.
 
         An empty list means the search answered and named nobody; if no query
@@ -228,7 +227,7 @@ class ContactFinder:
 
     def _extract_contact_from_result(
         self, result: dict, company_name: str
-    ) -> Optional[ContactCandidate]:
+    ) -> ContactCandidate | None:
         """Extract contact info from search result"""
 
         title = result.get("title", "")
@@ -327,7 +326,7 @@ class ContactFinder:
             return False
         return True
 
-    def _extract_name_from_title(self, title: str) -> Optional[str]:
+    def _extract_name_from_title(self, title: str) -> str | None:
         """Extract person name from title"""
         # LinkedIn pattern: "Name - Position | LinkedIn"
         if "|" in title and "LinkedIn" in title:
@@ -347,13 +346,13 @@ class ContactFinder:
 
         return None
 
-    def _extract_email(self, text: str) -> Optional[str]:
+    def _extract_email(self, text: str) -> str | None:
         """Extract email address from text"""
         email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"
         matches = re.findall(email_pattern, text)
         return matches[0] if matches else None
 
-    def _extract_role(self, title: str, snippet: str) -> Optional[str]:
+    def _extract_role(self, title: str, snippet: str) -> str | None:
         """Extract job role/title"""
         role_keywords = [
             "Manager",
@@ -380,7 +379,7 @@ class ContactFinder:
         return "Unknown Role"
 
     def _calculate_confidence(
-        self, email: Optional[str], linkedin: Optional[str], company: str, snippet: str
+        self, email: str | None, linkedin: str | None, company: str, snippet: str
     ) -> float:
         """Calculate confidence score for contact"""
         score = 0.3  # Base score

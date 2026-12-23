@@ -8,7 +8,6 @@ import logging
 import os
 from email.mime.text import MIMEText
 from pathlib import Path
-from typing import Optional
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -27,7 +26,7 @@ class GmailDraftClient:
     """Gmail API client for draft creation only"""
 
     def __init__(
-        self, credentials_path: Optional[str] = None, token_path: Optional[str] = None
+        self, credentials_path: str | None = None, token_path: str | None = None
     ):
         self.credentials_path = (
             credentials_path
@@ -88,10 +87,10 @@ class GmailDraftClient:
             self.service = build("gmail", "v1", credentials=creds)
             return True
         except Exception as e:
-            raise Exception(f"Failed to build Gmail service: {e}")
+            raise Exception(f"Failed to build Gmail service: {e}") from e
 
     def create_draft(
-        self, to: str, subject: str, body: str, sender: Optional[str] = None
+        self, to: str, subject: str, body: str, sender: str | None = None
     ) -> str:
         """Create a Gmail draft (does not send)"""
 
@@ -122,6 +121,6 @@ class GmailDraftClient:
             return draft_id
 
         except HttpError as error:
-            raise Exception(f"Gmail API error: {error}")
+            raise Exception(f"Gmail API error: {error}") from error
         except Exception as e:
-            raise Exception(f"Failed to create draft: {e}")
+            raise Exception(f"Failed to create draft: {e}") from e

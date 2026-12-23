@@ -5,7 +5,6 @@ Finds job postings from web search results
 
 import logging
 import time
-from typing import List, Optional
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +25,7 @@ class JobFinder:
         self.llm = llm_client
         self.ddgs = DDGS()
 
-    def search_jobs(self, query: SearchQuery) -> List[JobPosting]:
+    def search_jobs(self, query: SearchQuery) -> list[JobPosting]:
         """Search for jobs using DuckDuckGo"""
         # Build search query
         search_query = self._build_search_query(query)
@@ -57,7 +56,7 @@ class JobFinder:
             return job_postings
 
         except Exception as e:
-            raise Exception(f"Job search failed: {str(e)}")
+            raise Exception(f"Job search failed: {str(e)}") from e
 
     def _build_search_query(self, query: SearchQuery) -> str:
         """Build optimized search query for jobs"""
@@ -97,7 +96,7 @@ class JobFinder:
 
         return any(keyword in text for keyword in job_keywords)
 
-    def _parse_search_result(self, result: dict) -> Optional[JobPosting]:
+    def _parse_search_result(self, result: dict) -> JobPosting | None:
         """Parse search result into JobPosting"""
         title = result.get("title", "")
         snippet = result.get("body", "")
@@ -139,7 +138,7 @@ class JobFinder:
 
         return "Unknown Company"
 
-    def fetch_job_details(self, job_url: str) -> Optional[JobPosting]:
+    def fetch_job_details(self, job_url: str) -> JobPosting | None:
         """Fetch and parse full job posting from URL.
 
         Returns None when the page cannot be fetched or yields no posting, and

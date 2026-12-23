@@ -9,8 +9,6 @@ normalized jobs. Descriptions arrive as HTML and are reduced to plain text.
 
 from __future__ import annotations
 
-from typing import Optional
-
 import httpx
 from bs4 import BeautifulSoup
 
@@ -19,7 +17,7 @@ from .base import FetchedJob, JobSource
 from .base import parse_date as _parse_iso
 
 
-def html_to_text(html: Optional[str]) -> str:
+def html_to_text(html: str | None) -> str:
     """Strip HTML down to plain text.
 
     Greenhouse's `content` field is double-encoded: the JSON value is itself

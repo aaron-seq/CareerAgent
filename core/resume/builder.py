@@ -50,7 +50,7 @@ def _url(value: str, label: str) -> str | None:
             and parsed.password is None
             and not any(character.isspace() for character in value)
         )
-        parsed.port  # reject malformed ports without making a network request
+        _ = parsed.port  # reject malformed ports without making a network request
     except ValueError:
         valid = False
     if not valid:

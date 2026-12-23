@@ -12,7 +12,6 @@ exception types instead.
 
 import logging
 import os
-from typing import Optional
 from urllib.parse import urlsplit
 
 LOG_LEVEL_ENV = "CAREERAGENT_LOG_LEVEL"
@@ -20,7 +19,7 @@ DEFAULT_LEVEL = "INFO"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
-def configure_logging(level: Optional[str] = None) -> int:
+def configure_logging(level: str | None = None) -> int:
     """Send CareerAgent's own (``core.*``) log records to stderr.
 
     ``level`` overrides the ``CAREERAGENT_LOG_LEVEL`` env var; an unknown
@@ -47,7 +46,7 @@ def configure_logging(level: Optional[str] = None) -> int:
     return numeric
 
 
-def safe_url(url: Optional[str]) -> str:
+def safe_url(url: str | None) -> str:
     """A URL reduced to scheme, host[:port] and path, for log messages.
 
     Pasted links are user input: signed, referral and tracking links carry

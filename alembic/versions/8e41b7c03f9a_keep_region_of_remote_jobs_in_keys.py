@@ -29,16 +29,17 @@ duplicate. No row is removed in either direction.
 
 import re
 import unicodedata
-from typing import Any, Callable, Sequence, Union
+from collections.abc import Callable, Sequence
+from typing import Any
 
 import sqlalchemy as sa
 
 from alembic import op
 
 revision: str = "8e41b7c03f9a"
-down_revision: Union[str, None] = "5d2f8a4c7b16"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "5d2f8a4c7b16"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 _job = sa.table(
     "job_posting",

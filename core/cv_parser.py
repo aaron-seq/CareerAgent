@@ -6,7 +6,6 @@ Supports both PDF and plain text input
 import logging
 import tempfile
 from pathlib import Path
-from typing import List, Optional
 
 import pdfplumber
 from pypdf import PdfReader
@@ -47,7 +46,7 @@ class CVParser:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def parse_text(self, cv_text: str, links: Optional[List[str]] = None) -> CVProfile:
+    def parse_text(self, cv_text: str, links: list[str] | None = None) -> CVProfile:
         """Parse CV from plain text using LLM.
 
         ``links`` carries URLs recovered from the PDF's annotation layer. They
@@ -147,7 +146,7 @@ class CVParser:
             "Could not extract text from PDF. File may be scanned image or corrupted."
         )
 
-    def _extract_hyperlinks_from_pdf(self, pdf_path: str) -> List[str]:
+    def _extract_hyperlinks_from_pdf(self, pdf_path: str) -> list[str]:
         """Recover URLs from the PDF's link-annotation layer.
 
         A CV usually renders contact links as anchor text -- the visible word
@@ -157,7 +156,7 @@ class CVParser:
         inventing one from the candidate's name. Fabricated credentials are a
         hard no (CLAUDE.md guardrail 4), so the real URLs must reach the model.
         """
-        urls: List[str] = []
+        urls: list[str] = []
         try:
             with pdfplumber.open(pdf_path) as pdf:
                 for page in pdf.pages:

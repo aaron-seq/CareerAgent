@@ -10,8 +10,9 @@ import logging
 import os
 import re
 import secrets
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, List, Mapping
+from typing import Any
 from zipfile import ZipFile
 
 from cryptography.fernet import InvalidToken
@@ -225,7 +226,7 @@ class LocalStorage:
 
         return str(path)
 
-    def list_email_drafts(self) -> List[str]:
+    def list_email_drafts(self) -> list[str]:
         """List all saved email drafts"""
         draft_dir = os.path.join(self.storage_dir, "email_drafts")
         return [f for f in os.listdir(draft_dir) if f.endswith(".json")]
@@ -240,6 +241,6 @@ class LocalStorage:
             or filepath.parent != directory
         ):
             raise ValueError("Expected a draft filename inside email_drafts.")
-        with open(filepath, "r", encoding="utf-8") as f:
+        with open(filepath, encoding="utf-8") as f:
             data = decrypt_payload(json.load(f))
         return EmailDraft(**data)

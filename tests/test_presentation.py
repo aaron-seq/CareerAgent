@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 import httpx
@@ -123,10 +123,10 @@ def test_risk_notes_stay_quiet_for_healthy_postings():
 def test_format_relative_date_accepts_iso_strings_and_aware_datetimes():
     now = datetime(2026, 6, 1, 12)
     assert format_relative_date("2026-05-29T12:00:00", now=now) == "3 days ago"
-    aware = datetime(2026, 5, 31, 12, tzinfo=timezone.utc)
+    aware = datetime(2026, 5, 31, 12, tzinfo=UTC)
     assert format_relative_date(aware, now=now) == "yesterday"
     # Aware "now" against a naive stored value (both conventions coexist).
-    aware_now = now.replace(tzinfo=timezone.utc)
+    aware_now = now.replace(tzinfo=UTC)
     assert format_relative_date(now - timedelta(days=1), now=aware_now) == "yesterday"
 
 

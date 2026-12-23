@@ -19,7 +19,7 @@ from __future__ import annotations
 import base64
 from dataclasses import asdict, dataclass
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 from .candidate import CandidateProfile
@@ -66,8 +66,8 @@ MAX_RESUME_BYTES = 2 * 1024 * 1024
 
 @dataclass
 class ApplyTarget:
-    url: Optional[str]
-    ats: Optional[str] = None
+    url: str | None
+    ats: str | None = None
     autofill_supported: bool = False
     note: str = ""
 
@@ -75,7 +75,7 @@ class ApplyTarget:
         return asdict(self)
 
 
-def resolve_apply_url(url: Optional[str]) -> ApplyTarget:
+def resolve_apply_url(url: str | None) -> ApplyTarget:
     """Classify a posting URL for the Apply action.
 
     Only ``http(s)`` URLs are returned, so a malformed or ``javascript:`` value
@@ -96,7 +96,7 @@ def resolve_apply_url(url: Optional[str]) -> ApplyTarget:
             and not any(ch.isspace() for ch in url)
             and not any(ord(ch) < 32 or ord(ch) == 127 for ch in original)
         )
-        parsed.port  # Validate without making a network request.
+        _ = parsed.port  # Validate without making a network request.
     except ValueError:
         valid = False
     if not valid:
@@ -206,7 +206,7 @@ def answer_preview(candidate: CandidateProfile) -> dict[str, Any]:
     }
 
 
-def resume_attachment(pdf: bytes, candidate_name: Optional[str]) -> dict[str, str]:
+def resume_attachment(pdf: bytes, candidate_name: str | None) -> dict[str, str]:
     """The ``resume`` block the extension attaches to a resume file input."""
     if not pdf.startswith(b"%PDF"):
         raise ValueError("Resume attachment must be a PDF.")

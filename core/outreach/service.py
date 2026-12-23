@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
 
 from sqlmodel import col, select
 
@@ -34,8 +33,8 @@ from .verification import MxResolver, VerificationResult, verify_email
 class SendDecision:
     allowed: bool
     reason: str
-    body: Optional[str] = None
-    verification: Optional[VerificationResult] = None
+    body: str | None = None
+    verification: VerificationResult | None = None
 
 
 class OutreachService:

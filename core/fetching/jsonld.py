@@ -12,7 +12,7 @@ and an ``@graph`` container.
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
@@ -66,7 +66,7 @@ def _extract_company(obj: dict) -> str:
     return ""
 
 
-def _extract_location(obj: dict) -> Optional[str]:
+def _extract_location(obj: dict) -> str | None:
     loc = obj.get("jobLocation")
     if isinstance(loc, list):
         loc = loc[0] if loc else None
@@ -88,7 +88,7 @@ def _extract_location(obj: dict) -> Optional[str]:
 
 def _extract_salary(
     obj: dict,
-) -> tuple[Optional[float], Optional[float], Optional[str]]:
+) -> tuple[float | None, float | None, str | None]:
     base = obj.get("baseSalary")
     if not isinstance(base, dict):
         return None, None, None
@@ -109,7 +109,7 @@ def _extract_salary(
     return None, None, currency
 
 
-def _source_id(obj: dict, job: JobPosting) -> Optional[str]:
+def _source_id(obj: dict, job: JobPosting) -> str | None:
     """The employer's own posting id, or None when the page gives none.
 
     ``identifier`` is only unique within one employer, and every page shares the

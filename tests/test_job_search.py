@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -12,7 +12,7 @@ from core.db.repository import JobRepository
 from core.enrichment.filters import matches_words
 from core.models import CVProfile, JobPosting
 
-_NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+_NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _store(source: str = "remotive", source_id: str = "", **fields) -> None:

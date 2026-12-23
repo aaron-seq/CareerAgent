@@ -4,7 +4,6 @@ Enforces no emojis, no bullets, must have links and metrics
 """
 
 import re
-from typing import List
 
 from .models import EmailDraft, QualityCheck
 
@@ -131,7 +130,7 @@ class DraftValidator:
                 return False
         return True
 
-    def _generate_issues(self, checks: QualityCheck, draft: EmailDraft) -> List[str]:
+    def _generate_issues(self, checks: QualityCheck, draft: EmailDraft) -> list[str]:
         """Generate list of specific issues"""
         issues = []
 

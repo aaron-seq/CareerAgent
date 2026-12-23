@@ -14,7 +14,6 @@ are reported as stated: "$50/hour" is 50, never an invented annual sum.
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 _CODES = "USD GBP EUR CAD AUD INR NZD SGD HKD CHF JPY SEK NOK DKK PLN".split()
 # What stands before "$"; "CA$" is how Ashby writes Canadian pay.
@@ -40,7 +39,7 @@ _SALARY = re.compile(
     rf"(\+)?(?:{_PERIOD}|{_FILLER}|{_EXTRAS})*"
 )
 
-Salary = tuple[Optional[float], Optional[float], Optional[str]]
+Salary = tuple[float | None, float | None, str | None]
 
 
 def _number(text: str) -> float | None:

@@ -9,7 +9,8 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any
 
 import requests
 
@@ -27,7 +28,7 @@ class LLMAdvice(LLMError):
 class LocalLLMClient:
     """Client for interacting with Ollama local LLM"""
 
-    def __init__(self, base_url: Optional[str] = None, model: Optional[str] = None):
+    def __init__(self, base_url: str | None = None, model: str | None = None):
         self.base_url = (
             base_url or os.getenv("OLLAMA_BASE_URL") or "http://localhost:11434"
         ).rstrip("/")
@@ -93,18 +94,18 @@ class LocalLLMClient:
                     )
                 raise Exception(f"Ollama API error: {response.status_code}")
 
-        except requests.exceptions.Timeout:
+        except requests.exceptions.Timeout as e:
             raise LLMAdvice(
                 "LLM request timed out. Try a smaller model or reduce prompt size."
-            )
+            ) from e
         except LLMError:
             raise
         except Exception as e:
-            raise LLMError(f"LLM generation failed: {str(e)}")
+            raise LLMError(f"LLM generation failed: {str(e)}") from e
 
     def generate_json(
         self, prompt: str, temperature: float = 0.3, max_retries: int = 2
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Generate JSON response with automatic parsing and retry logic"""
 
         if (
@@ -150,7 +151,7 @@ class LocalLLMClient:
             except LLMError:
                 raise
             except Exception as e:
-                raise LLMError(f"LLM JSON generation failed: {str(e)}")
+                raise LLMError(f"LLM JSON generation failed: {str(e)}") from e
 
         raise Exception(f"Failed to parse JSON after {max_retries} attempts.")
 
@@ -172,7 +173,7 @@ class LocalLLMClient:
                 # Take the middle part (between first and last ```)
                 response = parts[1]
                 # Remove language identifier (json, JSON, etc.)
-                if response.strip().lower().startswith(("json")):
+                if response.strip().lower().startswith("json"):
                     response = response.strip()[4:].strip()
 
         # Locate the response envelope, then let the JSON decoder handle quoted
@@ -207,7 +208,7 @@ _NON_CHAT_MODELS = ("whisper", "prompt-guard", "tts", "embed")
 _MAX_LISTED_MODELS = 15
 
 
-def _parse_duration(value: str) -> Optional[float]:
+def _parse_duration(value: str) -> float | None:
     """Seconds in ``20.865s``, ``1m2.5s``, ``450ms`` or plain ``12``, else None."""
     value = value.strip()
     match = _DURATION.fullmatch(
@@ -222,7 +223,7 @@ def _parse_duration(value: str) -> Optional[float]:
     return hours * 3600 + minutes * 60 + seconds + millis / 1000
 
 
-def _rate_limit_wait(headers: Mapping[str, str]) -> Optional[float]:
+def _rate_limit_wait(headers: Mapping[str, str]) -> float | None:
     """Seconds until a 429 clears, or None when unknown or too long to wait."""
     for name in ("retry-after", "x-ratelimit-reset-tokens"):
         delay = _parse_duration(headers.get(name) or "")
@@ -257,10 +258,10 @@ class CloudLLMClient(LocalLLMClient):
         self.api_key = api_key.strip()
 
     @property
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}"}
 
-    def _fetch_models(self) -> Optional[list]:
+    def _fetch_models(self) -> list | None:
         """GET /models -> model ids, or None if unreachable/key rejected.
 
         None and [] mean different things here: None is "couldn't ask",
@@ -358,11 +359,11 @@ class CloudLLMClient(LocalLLMClient):
                 f"Cloud API error {response.status_code}: {response.text[:200]}"
             )
 
-        except requests.exceptions.Timeout:
+        except requests.exceptions.Timeout as e:
             raise LLMAdvice(
                 "LLM request timed out. Try a smaller model or reduce prompt size."
-            )
+            ) from e
         except LLMError:
             raise
         except Exception as e:
-            raise LLMError(f"LLM generation failed: {str(e)}")
+            raise LLMError(f"LLM generation failed: {str(e)}") from e

@@ -243,7 +243,7 @@ class TestLocalStorage:
         assert "TestCorp" in filepath
 
         # Verify contents
-        with open(filepath, "r") as f:
+        with open(filepath) as f:
             data = json.load(f)
         assert data["format"] == "careeragent.fernet.v1"
         assert "Test Subject" not in json.dumps(data)

@@ -20,7 +20,8 @@ NULL stay NULL.
 """
 
 import re
-from typing import Any, Sequence, Union
+from collections.abc import Sequence
+from typing import Any
 from urllib.parse import urlsplit
 
 import sqlalchemy as sa
@@ -28,9 +29,9 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "5d2f8a4c7b16"
-down_revision: Union[str, None] = "3c90c531157f"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "3c90c531157f"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 _job = sa.table(
     "job_posting",

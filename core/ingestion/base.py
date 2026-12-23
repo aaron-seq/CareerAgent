@@ -15,7 +15,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
 
 import httpx
 from dateutil import parser as date_parser
@@ -28,7 +27,7 @@ DEFAULT_TIMEOUT = 15.0
 USER_AGENT = "CareerAgent/1.0 (+https://github.com/aaron-seq/CareerAgent)"
 
 
-def parse_date(value: Optional[str]) -> Optional[datetime]:
+def parse_date(value: str | None) -> datetime | None:
     """Best-effort parse of a provider's date string; None if unusable.
 
     Lives here rather than in ``aggregators`` so the ATS adapters can use it
@@ -53,13 +52,13 @@ class FetchedJob:
 
     job: JobPosting
     source: str
-    source_id: Optional[str] = None
+    source_id: str | None = None
     remote: bool = False
-    salary_min: Optional[float] = None
-    salary_max: Optional[float] = None
-    salary_currency: Optional[str] = None
-    employment_type: Optional[str] = None
-    date_posted: Optional[datetime] = None
+    salary_min: float | None = None
+    salary_max: float | None = None
+    salary_currency: str | None = None
+    employment_type: str | None = None
+    date_posted: datetime | None = None
 
 
 class JobSource(ABC):

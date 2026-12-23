@@ -4,7 +4,6 @@ Uses LLM with personalization plan for targeted outreach
 """
 
 import logging
-from typing import Optional
 
 from .llm import LLMError, LocalLLMClient
 from .models import (
@@ -69,7 +68,7 @@ class PersonalizationEngine:
         self,
         cv_profile: CVProfile,
         job_posting: JobPosting,
-        recipient_name: Optional[str] = None,
+        recipient_name: str | None = None,
         angle: str = "technical",
     ) -> EmailDraft:
         """Generate personalized email draft"""
@@ -108,13 +107,13 @@ class PersonalizationEngine:
             return draft
 
         except Exception as e:
-            raise Exception(f"Email generation failed: {str(e)}")
+            raise Exception(f"Email generation failed: {str(e)}") from e
 
     def generate_whatsapp_message(
         self,
         cv_profile: CVProfile,
         job_posting: JobPosting,
-        phone: Optional[str] = None,
+        phone: str | None = None,
     ) -> WhatsAppDraft:
         """Generate WhatsApp message with click-to-chat link"""
 
@@ -158,7 +157,7 @@ class PersonalizationEngine:
             return draft
 
         except Exception as e:
-            raise Exception(f"WhatsApp message generation failed: {str(e)}")
+            raise Exception(f"WhatsApp message generation failed: {str(e)}") from e
 
     def regenerate_email_with_angle(
         self, existing_draft: EmailDraft, angle: str
@@ -232,7 +231,7 @@ class PersonalizationEngine:
 
         return "\n".join(formatted[:5])  # Top 5 total
 
-    def _format_anchor_project(self, project: Optional[Project]) -> str:
+    def _format_anchor_project(self, project: Project | None) -> str:
         """Format anchor project for prompt"""
         if not project:
             return "No anchor project identified"

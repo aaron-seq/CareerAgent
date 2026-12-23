@@ -1,6 +1,6 @@
 """Pipeline job list through real Streamlit reruns: current scores and filters."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -177,7 +177,7 @@ def test_the_digest_feed_uses_the_active_cv(temp_db, tmp_path, monkeypatch):
 
 def _many_jobs(count=30):
     """Newest first: ``Engineer 0`` is today, the last one is the oldest."""
-    today = datetime(2026, 1, 31, tzinfo=timezone.utc)
+    today = datetime(2026, 1, 31, tzinfo=UTC)
     with get_session() as session:
         repository = JobRepository(session)
         for index in range(count):

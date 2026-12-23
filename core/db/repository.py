@@ -11,7 +11,6 @@ suppression) so re-ingesting is idempotent.
 from __future__ import annotations
 
 import json
-from typing import Optional
 
 from sqlmodel import Session, col, select
 
@@ -132,7 +131,7 @@ class JobRepository:
         if source_id in ("", "None"):
             source_id = None
         row = job_to_row(job, source, source_id)
-        existing: Optional[JobPostingRow]
+        existing: JobPostingRow | None
         if source_id is None:
             existing = self._find_without_id(row)
         else:
@@ -173,7 +172,7 @@ class JobRepository:
         self.session.flush()
         return existing
 
-    def _find_without_id(self, row: JobPostingRow) -> Optional[JobPostingRow]:
+    def _find_without_id(self, row: JobPostingRow) -> JobPostingRow | None:
         """The stored posting that ``row``, which has no source id, repeats.
 
         A match is overwritten, so this is stricter than the dedup key alone:
@@ -205,7 +204,7 @@ class JobRepository:
         one_sided = [c for c in candidates if not (c.url and row.url)]
         return one_sided[0] if len({c.url for c in one_sided}) == 1 else None
 
-    def get(self, job_id: int) -> Optional[JobPostingRow]:
+    def get(self, job_id: int) -> JobPostingRow | None:
         return self.session.get(JobPostingRow, job_id)
 
     def list(self, include_duplicates: bool = False) -> list[JobPostingRow]:
@@ -241,7 +240,7 @@ class CVRepository:
         self.session.flush()
         return row
 
-    def get(self, cv_id: int) -> Optional[CVProfile]:
+    def get(self, cv_id: int) -> CVProfile | None:
         row = self.session.get(CVProfileRow, cv_id)
         if row is None or not row.payload:
             return None
@@ -249,7 +248,7 @@ class CVRepository:
 
     # -- Application answers stored beside the CV ------------------------- #
 
-    def get_candidate(self, cv_id: int) -> Optional[CandidateProfile]:
+    def get_candidate(self, cv_id: int) -> CandidateProfile | None:
         """The answers saved for a CV; empty (all unknown) if none yet.
 
         ``None`` only when the CV row itself doesn't exist.
@@ -330,7 +329,7 @@ class ApplicationRepository:
 
     def get_by_dedup(
         self, dedup_key: str, cv_profile_id: int | None
-    ) -> Optional[ApplicationRow]:
+    ) -> ApplicationRow | None:
         return self.session.exec(
             # Legacy rows with a NULL CV can share a key. Prefer a live
             # application, then the newest record within each group.
