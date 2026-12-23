@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -32,6 +33,8 @@ from core.validators import DraftValidator
 
 load_dotenv()
 configure_logging()  # level from CAREERAGENT_LOG_LEVEL (default INFO)
+# Under "core" because that is the only logger configure_logging() handles.
+logger = logging.getLogger("core.app")
 
 # Page config
 st.set_page_config(
@@ -160,6 +163,39 @@ def _sync_preference_widgets() -> None:
 def _rerun() -> None:
     _persist_workspace()
     st.rerun()
+
+
+def _flash(message: str, kind: str = "success", slot: str = "page") -> None:
+    """Queue feedback for the next run; ``st.rerun()`` wipes anything drawn now.
+
+    ``slot`` names where it appears, so the result of a click low on a long
+    page is not reported above the visible area.
+    """
+    st.session_state.setdefault("flash", []).append((slot, kind, message))
+
+
+def _render_flash(slot: str = "page") -> None:
+    queue = st.session_state.get("flash", [])
+    st.session_state.flash = [item for item in queue if item[0] != slot]
+    for _, kind, message in (item for item in queue if item[0] == slot):
+        getattr(st, kind)(message)
+
+
+def _log_failure(action: str, exc: Exception) -> None:
+    """Keep the diagnosis in the server log; messages may quote personal data."""
+    logger.warning("%s failed (%s)", action, type(exc).__name__)
+
+
+def _attempt(action: str, write: Callable[..., dict[str, Any]], *args) -> dict:
+    """Run a tracking write; a raised database error is a failed write too."""
+    try:
+        return write(*args)
+    except Exception as exc:
+        _log_failure(action, exc)
+        return {
+            "ok": False,
+            "error": "Check that the app can write to its database, then try again.",
+        }
 
 
 def _use_profile(profile: CVProfile, cv_id: int | None = None) -> None:
@@ -2518,6 +2554,22 @@ def _due_label(card: dict) -> str:
     return f"due in {days}d"
 
 
+def _snooze(card: dict, days: int) -> None:
+    name = f"{card['title']} at {card['company']}"
+    result = _attempt("Snooze", facade.snooze_followup, card["application_id"], days)
+    if not result["ok"]:
+        _flash(
+            f"The reminder was not changed for {name}. {result['error']}",
+            "error",
+            "followups",
+        )
+    elif result["next_follow_up"] is None:
+        _flash(f"{name} no longer needs a follow-up.", "info", "followups")
+    else:
+        _flash(f"We'll remind you about {name} in {days} days.", slot="followups")
+    _rerun()
+
+
 def _render_followups():
     """Reminder panel: the applications the candidate owes a nudge.
 
@@ -2550,11 +2602,9 @@ def _render_followups():
 
             c1, c2, c3 = st.columns(3)
             if c1.button("Snooze 3d", key=f"snooze3_{app_id}"):
-                facade.snooze_followup(app_id, 3)
-                _rerun()
+                _snooze(card, 3)
             if c2.button("Snooze 7d", key=f"snooze7_{app_id}"):
-                facade.snooze_followup(app_id, 7)
-                _rerun()
+                _snooze(card, 7)
             if c3.button("No reply — reject", key=f"rej_{app_id}"):
                 res = facade.advance_application(app_id, "rejected")
                 if res["ok"]:
@@ -2572,6 +2622,7 @@ def page_pipeline():
     )
 
     st.subheader("Follow-ups")
+    _render_flash("followups")
     _render_followups()
     st.divider()
 
@@ -2938,6 +2989,7 @@ for notice_key in ("match_refresh_warning", "job_save_notice"):
         st.warning(st.session_state[notice_key])
 if st.session_state.get("prepare_job_error"):
     st.error(st.session_state.prepare_job_error)
+_render_flash()
 
 if st.session_state.get("page") == "onboarding":
     page_onboarding()
@@ -2952,6 +3004,8 @@ elif st.session_state.get("page") == "draft":
 elif st.session_state.get("page") == "export":
     page_export()
 
+# A slot the chosen page does not have must not show up on a later visit.
+st.session_state.flash = []
 _persist_workspace()
 _render_workspace_notices()
 

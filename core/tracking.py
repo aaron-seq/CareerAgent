@@ -66,6 +66,9 @@ _NO_FOLLOW_UP = {
     ApplicationStatus.WITHDRAWN,
 }
 
+#: Longest single snooze; anything further out is a typo, not a reminder.
+MAX_SNOOZE_DAYS = 365
+
 
 def follow_up_applies(status: ApplicationStatus) -> bool:
     """Whether an application at ``status`` should carry a follow-up reminder."""
@@ -163,13 +166,22 @@ class TrackingService:
         ]
 
     def snooze_followup(self, app: ApplicationRow, days: int) -> ApplicationRow:
-        """Push the reminder out; a no-op for statuses that take no reminder."""
+        """Push the reminder out from now or its due date, whichever is later.
+
+        Counting from a due date already in the past would leave the reminder
+        overdue. A no-op for statuses that take no reminder; an unusable
+        ``days`` raises ``ValueError`` and leaves the reminder unchanged.
+        """
+        if type(days) is not int or not 1 <= days <= MAX_SNOOZE_DAYS:
+            raise ValueError(f"Choose a snooze of 1 to {MAX_SNOOZE_DAYS} whole days.")
         if not follow_up_applies(app.status):
             app.next_follow_up_at = None
             self.session.add(app)
             self.session.flush()
             return app
-        base = ensure_utc(app.next_follow_up_at) if app.next_follow_up_at else utc_now()
+        base = utc_now()
+        if app.next_follow_up_at:
+            base = max(base, ensure_utc(app.next_follow_up_at))
         app.next_follow_up_at = base + timedelta(days=days)
         self.session.add(app)
         self.session.flush()

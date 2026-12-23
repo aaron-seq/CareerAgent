@@ -744,14 +744,20 @@ def due_followups() -> list[dict[str, Any]]:
 
 
 def snooze_followup(application_id: int, days: int) -> dict[str, Any]:
-    """Push an application's follow-up date out by ``days``."""
+    """Push an application's follow-up ``days`` out, never into the past.
+
+    ``next_follow_up`` is ``None`` when the stage takes no reminder.
+    """
     from .db.tables import ApplicationRow
 
     with get_session() as session:
         app = session.get(ApplicationRow, application_id)
         if app is None:
             return {"ok": False, "error": "application not found"}
-        TrackingService(session).snooze_followup(app, days)
+        try:
+            TrackingService(session).snooze_followup(app, days)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         return {
             "ok": True,
             "next_follow_up": app.next_follow_up_at.isoformat()
