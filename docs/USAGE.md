@@ -126,7 +126,9 @@ download remains available. The JSON and PDF contain readable personal data.
 Load `extension/` through Chrome's **Load unpacked**, open the downloaded JSON
 and paste it into **Import from CareerAgent** in the extension popup. Open the
 supported form and choose **Autofill this page**, then review every field and
-submit yourself. Unsupported/ambiguous questions need manual answers; hidden
+submit yourself. Unsupported/ambiguous questions need manual answers. An amber
+outline marks each of these, and each identity field left blank because its
+wording is unclear or about someone else, such as a referee's name. Hidden
 non-file fields are skipped. Opening a posting or downloading a profile does
 not change its application status.
 

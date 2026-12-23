@@ -44,25 +44,15 @@ const AUTOCOMPLETE_MAP = {
 // The other field names in the HTML standard. The page has said exactly what it
 // wants and we do not hold it, so a similar-looking label must not overrule it.
 // In particular, location is the candidate's city/region, never a country.
-const UNSUPPORTED_AUTOCOMPLETE = new Set(
-  `honorific-prefix additional-name honorific-suffix nickname username new-password
-  current-password one-time-code organization-title organization street-address
-  address-line1 address-line2 address-line3 address-level4 address-level3 address-level1
-  country country-name postal-code cc-name cc-given-name cc-additional-name cc-family-name
-  cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type transaction-currency
-  transaction-amount language bday bday-day bday-month bday-year sex photo tel-country-code
-  tel-area-code tel-local tel-local-prefix tel-local-suffix tel-extension impp`.split(/\s+/)
-);
+const UNSUPPORTED_AUTOCOMPLETE =
+  /^(?:honorific-|additional-name|nickname|username|(?:new|current)-password|one-time-code|organization|street-address|address-(?:line|level)|country|postal-code|cc-|transaction-|language|bday|sex|photo|tel-|impp)/;
 const CONTACT_MODIFIERS = ['home', 'work', 'mobile', 'fax', 'pager'];
 
 // Ordered keyword rules. A matched phrase is consumed, so more specific rules
 // (first/last name) precede generic ones (name). `filler` lists words that may
 // surround the keyword without changing whose, or which, value is asked for.
 const KEYWORD_RULES = [
-  {
-    key: 'fullName',
-    any: ['first and last name', 'first name and last name', 'first last name', 'first and last'],
-  },
+  { key: 'fullName', any: ['first name and last name', 'first and last', 'first last'] },
   {
     key: 'firstName',
     any: ['first given name', 'first name', 'firstname', 'given name', 'givenname', 'fname'],
@@ -76,19 +66,15 @@ const KEYWORD_RULES = [
   {
     key: 'email',
     any: ['email address', 'e-mail address', 'email', 'e-mail'],
-    filler: 'personal contact preferred primary best reach confirm verify re',
+    filler: 'personal contact current preferred primary best reach at confirm verify re id adresse',
   },
   {
     key: 'phone',
-    any: [
-      'with country code', 'including country code', 'include country code',
-      'with area code', 'including area code', 'include area code',
-      'phone', 'mobile', 'telephone', 'tel',
-    ],
-    filler: 'personal contact preferred primary best reach home cell number',
+    any: ['phone', 'mobile', 'telephone', 'tel'],
+    filler: 'personal contact current preferred primary best reach home cell number',
   },
-  { key: 'linkedin', any: ['linkedin'], filler: 'profile url link page public' },
-  { key: 'github', any: ['github'], filler: 'profile url link page public' },
+  { key: 'linkedin', any: ['linkedin', 'linked in'], filler: 'profile url link page public account' },
+  { key: 'github', any: ['github', 'git hub'], filler: 'profile url link page public account' },
   // Deliberately no bare "url" here: real ATS forms have several "<service>
   // URL" fields (LinkedIn URL, GitHub URL, Twitter URL, Portfolio URL...);
   // matching on "url" alone stole unrelated ones (e.g. "Twitter URL", seen
@@ -99,7 +85,11 @@ const KEYWORD_RULES = [
     any: ['portfolio', 'website', 'personal site'],
     filler: 'personal url link page site online',
   },
-  { key: 'location', any: ['location', 'city'], filler: 'where are located based current town residence' },
+  {
+    key: 'location',
+    any: ['location', 'city'],
+    filler: 'where which are do in located based current currently live reside residence home town',
+  },
   // Recognised so the field is handed over, but there is no saved value: a city
   // or region is not a street, state, postcode or country.
   {
@@ -107,33 +97,35 @@ const KEYWORD_RULES = [
     any: ['street', 'state', 'province', 'county', 'country', 'zip', 'postcode', 'postal', 'region'],
   },
   { key: 'address', any: ['address'] },
-  { key: 'fullName', any: ['full name', 'fullname', 'your name', 'name'], filler: 'full legal' },
+  { key: 'fullName', any: ['fullname', 'name'], filler: 'legal' },
 ];
 
 // Words that surround any prompt without changing its meaning.
 const FILLER = new Set(
-  `a an the your my our you please enter type provide add share insert input select choose pick
-  give us tell what whats is s of for to this here field question answer option one below click
-  tap required optional mandatory if applicable any and or e g eg example valid yes no
-  candidate candidates applicant applicants`.split(/\s+/)
+  `a an the your my our you please enter type provide include paste share insert input select
+  choose full have give us tell what whats is s of for to this here field question answer option
+  one required optional if applicable any and or e g eg example yes no candidate
+  applicant`.split(/\s+/)
 );
+
+// Wording that never changes which value is wanted: a question number, the prefix of
+// job_application[email], the verb in "please state your name", a dialling code, and
+// "as it appears on your passport".
+const QUALIFIER =
+  /^\d+ |^job application |\bplease state\b|\b(?:with|incl(?:ud(?:e|ing))?) (?:country|area) code\b| as (?:it )?(?:appears|shown) on .*/g;
 
 // Someone or something other than the candidate, or a part or variant of a name
 // or number that the profile does not hold.
-const NOT_THE_CANDIDATE = [
-  'reference', 'references', 'referee', 'referees', 'referral', 'referrals', 'referrer',
-  'referred', 'recommender', 'emergency', 'next of kin', 'spouse', 'partner', 'husband', 'wife',
-  'parent', 'father', 'mother', 'child', 'children', 'brother', 'sister', 'sibling', 'guardian',
-  'friend', 'relative', 'witness', 'cardholder', 'landlord', 'colleague',
-  'coworker', 'supervisor', 'manager', 'recruiter', 'employer', 'employers', 'company',
-  'organization', 'organisation', 'agency', 'school', 'university', 'college', 'institution',
-  'department', 'team', 'project', 'secondary', 'alternate', 'alternative',
-  'middle', 'maiden', 'former', 'previous', 'nickname', 'alias', 'initial', 'initials',
-  'preferred name', 'preferred first name', 'preferred last name', 'preferred full name',
-  'suffix', 'prefix', 'username', 'user name', 'display name', 'fax', 'pager', 'extension', 'ext',
-  'work phone', 'work email', 'work e mail', 'work mobile', 'work number', 'phone work',
-  'email work', 'business phone', 'business email', 'office',
-];
+const NOT_THE_CANDIDATE = new RegExp(
+  `\\b(?:${[
+    'refere(?:nces?|es?)|referr\\w+|recommender|emergency|next of kin|spouse|husband|wife|partner|parents?|father|mother',
+    'guardian|relative|friend|supervisor|manager|recruiter|colleague|coworker|employers?|company|organi[sz]ation',
+    'institution|agency|school|university|college|department|team|project|office|secondary|alternat(?:e|ive)',
+    'middle|maiden|former|previous|nickname|alias|initials?|suffix|prefix|user ?name|display name',
+    'preferred (?:first |last |full )?name|phone type|fax|pager|ext(?:ension)?',
+    '(?:work|business) (?:phone|e ?mail|mobile|number)|(?:phone|e ?mail) (?:work|business)',
+  ].join('|')})\\b`
+);
 
 // Section titles are matched whole, so a job title such as "Reference Data
 // Engineer" or a job "Reference: 48213" above the form is not a section.
@@ -147,7 +139,6 @@ const OTHER_PERSON_SECTION = new RegExp(
 const HISTORY_SECTION = new RegExp(
   `${SECTION_LEAD}(?:employment|(?:work|job|career) (?:history|experience)|experience|education|school|university)${SECTION_NOUN}`
 );
-const OTHER_PERSON = /\b(?:references?|referees?|emergency|next of kin|spouse|supervisor|employer)\b/;
 // In help text only a direct "referee's email" counts; "your manager will
 // email you" says nothing about whose address the field wants.
 const OTHER_PERSON_VALUE =
@@ -157,12 +148,11 @@ const OTHER_PERSON_VALUE =
 const YES_NO_LEAD = /^(?:are|is|am|can|could|do|does|did|will|would|have|has|had|may|should) /;
 
 function normalize(text) {
-  // Strip diacritics so "Résumé" matches "resume", and invisible characters so
-  // they can't split a word.
+  // Strip diacritics so "Résumé" matches "resume".
   return (text || '')
     .toString()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase();
 }
@@ -200,7 +190,7 @@ function isFiller(text) {
 function parseAutocomplete(value) {
   const tokens = normalize(value).split(/\s+/).filter(Boolean);
   const isField = (t) =>
-    Object.prototype.hasOwnProperty.call(AUTOCOMPLETE_MAP, t) || UNSUPPORTED_AUTOCOMPLETE.has(t);
+    Object.prototype.hasOwnProperty.call(AUTOCOMPLETE_MAP, t) || UNSUPPORTED_AUTOCOMPLETE.test(t);
   if (!tokens.some(isField)) return null;
   if (tokens[tokens.length - 1] === 'webauthn') tokens.pop();
   const field = tokens.pop();
@@ -220,16 +210,15 @@ function withoutExampleAddresses(text) {
   return (text || '')
     .toString()
     .replace(/\S+@\S+/g, ' ')
-    .replace(/(?:https?:\/\/|www\.)\S+|\b[\w.-]+\.(?:com|org|net|io|dev|me)\b\S*/gi, (url) => {
-      const service = /linkedin|github/i.exec(url);
-      return service ? ` ${service[0]} ` : ' ';
-    });
+    .replace(
+      /(?:https?:\/\/|www\.)\S+|\b[\w.-]+\.(?:com|org|net|io|dev|me)\b\S*/gi,
+      (url) => ` ${/linkedin|github/i.exec(url) || ''} `
+    );
 }
 
 /** The profile keys a cue mentions, and the words no rule accounts for. */
 function readIdentityCue(text) {
-  // Drop a question number and the verb in "please state your name".
-  let rest = ` ${normalizeForFuzzy(text).replace(/^\d+ |\bplease state /g, '')} `;
+  let rest = ` ${normalizeForFuzzy(text).replace(QUALIFIER, ' ').trim()} `;
   const keys = new Set();
   for (const rule of KEYWORD_RULES) {
     for (const phrase of rule.any.map(normalizeForFuzzy)) {
@@ -243,9 +232,7 @@ function readIdentityCue(text) {
 }
 
 function mentionsSomeoneElse(text) {
-  // Also split camelCase, for ids such as "referenceName".
-  const spaced = (text || '').toString().replace(/([a-z0-9])([A-Z])/g, '$1 $2');
-  return [text, spaced].map(normalizeForFuzzy).some((t) => NOT_THE_CANDIDATE.some((w) => includesWord(t, w)));
+  return NOT_THE_CANDIDATE.test(normalizeForFuzzy(text));
 }
 
 /** Text of the enclosing groups and of the titles above the field, normalized. */
@@ -256,10 +243,7 @@ function sectionsOf(field) {
 }
 
 function inSectionAboutSomeoneElse(field) {
-  return (
-    sectionsOf(field).some((t) => OTHER_PERSON_SECTION.test(t)) ||
-    (field.group || []).some((t) => OTHER_PERSON.test(normalizeForFuzzy(t)))
-  );
+  return sectionsOf(field).some((t) => OTHER_PERSON_SECTION.test(t));
 }
 
 function inHistorySection(field) {
@@ -281,65 +265,66 @@ function resolveIdentity(field) {
     .filter((t) => normalizeForFuzzy(t));
   const placeholder = withoutExampleAddresses(field.placeholder);
   const visible = [...labels, placeholder].map(readIdentityCue);
-  const coded = [field.name, field.id].map(readIdentityCue);
+  // Split camelCase, for ids such as "referenceName".
+  const codes = [field.name, field.id].map((t) => (t || '').toString().replace(/([a-z0-9])([A-Z])/g, '$1 $2'));
+  const coded = codes.map(readIdentityCue);
 
   const keys = new Set(visible.flatMap((cue) => [...cue.keys]));
   // `url` is any link of the candidate's; the label may say which one.
   const precise = declared && declared.field !== 'url' ? declared.key : null;
   if (precise) keys.add(precise);
   // input type=email/tel say what kind of value it is, not whose.
-  const type = normalize(field.type);
-  if (type === 'email') keys.add('email');
-  if (type === 'tel') keys.add('phone');
-  // "name" and "address" are generic in ids (address[city], contact_name_email).
+  const typed = { email: 'email', tel: 'phone' }[normalize(field.type)];
+  if (typed) keys.add(typed);
+  // "name" and "address" are generic in ids: address[city], contact_name_email.
   const known = keys.size > 0;
   for (const cue of coded) {
     for (const key of cue.keys) {
       if (!known || !['fullName', 'address'].includes(key)) keys.add(key);
     }
   }
-  if (keys.has('location') && !visible.some((cue) => cue.keys.has('address'))) keys.delete('address');
   if (declared && !precise && !keys.size) keys.add('portfolio');
 
   const [key] = keys;
-  // An id that merely contains "state" or "country" is not worth flagging.
-  const seen = visible.some((cue) => cue.keys.size);
-  if (!keys.size || (!seen && ![...keys].some((k) => PROFILE_KEYS.includes(k)))) {
-    return { recognized: false, key: null };
-  }
+  if (!keys.size) return { recognized: false, key: null };
   if (keys.size > 1 || !PROFILE_KEYS.includes(key)) return manual;
 
-  const about = [...labels, placeholder, field.name, field.id, precise ? '' : field.autocomplete];
-  const section = normalize(field.autocomplete).split(/\s+/).find((t) => t.startsWith('section-'));
-  if ([...about, section].some(mentionsSomeoneElse)) return manual;
+  const about = [...labels, placeholder, ...codes, field.autocomplete, ...(field.group || [])];
+  if (about.some(mentionsSomeoneElse)) return manual;
   if (OTHER_PERSON_VALUE.test(normalizeForFuzzy(field.description))) return manual;
   const isLink = ['linkedin', 'github', 'portfolio'].includes(key);
   if (inSectionAboutSomeoneElse(field) || (!isLink && inHistorySection(field))) return manual;
-  // name[first] under a shared "Name" label
+  // name[first] or a "First" placeholder under a shared "Name" label
   const namePart = (w) => ['first', 'last', 'given', 'family'].includes(w);
   if (key === 'fullName' && [...visible, ...coded].some((cue) => cue.words.some(namePart))) return manual;
   const allowed = new Set(
     KEYWORD_RULES.filter((r) => r.key === key).flatMap((r) => (r.filler || '').split(' '))
   );
   const understood = (w) => FILLER.has(w) || allowed.has(w);
-  if (precise) {
-    // The token vouches for a label we cannot read ("Prénom") and for help text
-    // after it, but not for a readable "Name of your last boss".
+  // "name" and "location" are generic, so an id must not make them something
+  // else ("project_name"). Generated parts and form prefixes say nothing.
+  const codeWord = (w) => understood(w) || /\d|^..?$/.test(w) || ['application', 'systemfield', 'form', 'user'].includes(w);
+  const naming = coded.filter((cue) => cue.keys.has(key));
+  const generic = ['fullName', 'location'].includes(key);
+  if (generic && !naming.every((cue) => cue.words.every(codeWord))) return manual;
+  if (precise || (typed && naming.length)) {
+    // The token, or an input type with a matching name, vouches for a label we
+    // cannot read ("Prénom") and for help text after it, but not for a
+    // readable "Name of your last boss".
     for (const text of labels) {
       const clause = text.split(/[(.,:;\n\u2013\u2014]| - /).map(readIdentityCue).find((cue) => cue.keys.has(key));
       if (clause && !clause.words.every(understood)) return manual;
     }
-  } else {
-    // Without a precise token the wording itself must be fully understood.
-    const wording = labels.length ? visible.slice(0, labels.length) : visible;
-    if (!wording.every((cue) => cue.words.every(understood))) return manual;
-    // "Is this your email?"
-    if ((labels.length ? labels : [placeholder]).some((t) => YES_NO_LEAD.test(normalizeForFuzzy(t)))) return manual;
-    // "project_name" with no visible keyword: ids get the same scrutiny for the
-    // two generic keywords, ignoring generated parts and form prefixes.
-    const generic = ['fullName', 'location'].includes(key) && !seen;
-    const codeWord = (w) => understood(w) || /\d/.test(w) || ['job', 'application', 'systemfield', 'form', 'user'].includes(w);
-    if (generic && !coded.every((cue) => cue.words.every(codeWord))) return manual;
+    return { recognized: true, key };
+  }
+  // Otherwise the wording itself must be fully understood. Only the keywords that
+  // have a single meaning may carry a remark, "(we only email you once)"; a short
+  // aside such as "(work)" is part of the wording.
+  const mayExplain = ['email', 'phone', 'linkedin', 'github'].includes(key);
+  for (const text of labels.length ? labels : [placeholder]) {
+    const wording = mayExplain ? text.replace(/\((?:\S+\s+){3,}[^)]*\)/g, ' ') : text;
+    if (!readIdentityCue(wording).words.every(understood)) return manual;
+    if (YES_NO_LEAD.test(normalizeForFuzzy(text))) return manual; // "Is this your email?"
   }
   return { recognized: true, key };
 }
@@ -610,14 +595,14 @@ function eligibilityCuesAgree(field, key, country) {
 // unit, or a date from someone's employment history.
 const AVAILABILITY_WORDS = {
   notice_period: new Set(
-    `notice period what is are you your current currently do how much long need have must required
-    would to give with at from in the a an employer job role position week weeks`.split(/\s+/)
+    `notice period are current currently employed do how much long need must required would with
+    at from in employer company job role position week weeks`.split(/\s+/)
   ),
   start_date: new Set(
-    `start date starting when what is are you your can could would the a an earliest soonest
-    possible available availability to work working begin be able desired preferred expected
-    anticipated proposed ideal target this new role position job with us on for in if hired
-    offered selected successful mm dd yy yyyy`.split(/\s+/)
+    `start date starting when are can could would earliest soonest possible approximate potential
+    available availability work working begin be able desired preferred expected anticipated
+    proposed ideal target new role position job with on in hired offered selected successful
+    mm dd yy yyyy`.split(/\s+/)
   ),
 };
 // These make a start date about this application even inside a history section.
@@ -626,20 +611,20 @@ const FUTURE_START = /\b(?:earliest|soonest|availab\w+|desired|preferred|expecte
 function availabilityCuesAgree(field, key) {
   const cues = visibleCues(field);
   for (const { raw, text } of cues) {
-    const single = raw.replace(/^\s*if (?:hired|offered|selected|successful)\b[^,]*,/i, '');
+    const single = raw.replace(/^\s*if\b[^,]*,/i, '');
     if (/[/&,;+|]|\s[-\u2013\u2014]\s|\b(?:and|or)\b/i.test(single.replace(/\b[mdy]+(?:\/[mdy]+)+\b/gi, ''))) return false;
     if (YES_NO_LEAD.test(text)) return false;
-    if (isFiller(text)) continue;
     // Digits only appear in placeholders such as "e.g. 2 weeks".
-    const words = text.split(' ').filter((w) => !/^\d+$/.test(w) && !['e', 'g', 'eg', 'enter', 'please', 'provide', 'select', 'state'].includes(w));
-    if (!words.every((w) => AVAILABILITY_WORDS[key].has(w))) return false;
+    const known = (w) => AVAILABILITY_WORDS[key].has(w) || w === 'state' || isFiller(w);
+    if (!text.split(' ').every(known)) return false;
   }
-  if (inSectionAboutSomeoneElse(field)) return false;
   const codes = [field.name, field.id].map(normalizeForFuzzy);
   if (key === 'notice_period' && codes.some((t) => /\b(?:days?|months?)\b/.test(t))) return false;
   if (key === 'start_date' && !cues.some((cue) => FUTURE_START.test(cue.text))) {
     const past = /\b(?:employment|experience|education|previous|current|company|employer|school|university)\b/;
-    if (inHistorySection(field) || codes.some((t) => past.test(t))) return false;
+    if (inHistorySection(field) || inSectionAboutSomeoneElse(field) || codes.some((t) => past.test(t))) {
+      return false;
+    }
   }
   return true;
 }
@@ -666,8 +651,7 @@ function demographicCuesAgree(field, key) {
   const labels = visibleCues({ ...field, placeholder: '' });
   return (
     labels.every(({ text }) => mentionsQuestion(text, rule) || isFiller(text)) &&
-    !visibleCues(field).some(({ raw }) => mentionsSomeoneElse(raw)) &&
-    !inSectionAboutSomeoneElse(field)
+    !visibleCues(field).some(({ raw }) => mentionsSomeoneElse(raw))
   );
 }
 
