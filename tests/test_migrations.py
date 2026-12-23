@@ -202,7 +202,7 @@ def _application_keys(db: Path) -> dict[int, str]:
     return dict(_run(db, "SELECT id, job_dedup_key FROM application"))
 
 
-def _database_before_remote_regions(db: Path, cfg: Config) -> None:
+def _database_before_full_places(db: Path, cfg: Config) -> None:
     command.upgrade(cfg, "5d2f8a4c7b16")
     key = "engineer|acme|remote"
     jobs: list[tuple] = [
@@ -231,6 +231,9 @@ def _database_before_remote_regions(db: Path, cfg: Config) -> None:
             "Worldwide",
             "engineer|acme|worldwide",
         ),
+        # Only two words of a place were kept.
+        (11, "lever", "a11", "US, CA, Santa Clara", "engineer|acme|us ca"),
+        (12, "lever", "a12", "US, CA, San Francisco", "engineer|acme|us ca"),
     ]
     for row_id, source, source_id, location, dedup_key in jobs:
         _add_job(
@@ -257,6 +260,8 @@ def _database_before_remote_regions(db: Path, cfg: Config) -> None:
     # Needs the key that application 13 has to give up first.
     _add_application(db, 12, 9, "engineer|acme|work from", 7)
     _add_application(db, 13, 1, key, 7)
+    _add_application(db, 14, 11, "engineer|acme|us ca", 9)
+    _add_application(db, 15, 99, "engineer|acme|us ca", 10)  # its job is gone
 
 
 _JOB_KEYS = {
@@ -270,6 +275,8 @@ _JOB_KEYS = {
     8: ("engineer|acme|remote uk", "engineer|acme|remote"),
     9: ("engineer|acme|remote", None),
     10: ("engineer|acme|remote", None),
+    11: ("engineer|acme|us ca santa clara", "a11"),
+    12: ("engineer|acme|us ca san francisco", "a12"),
 }
 _APPLICATION_KEYS = {
     1: "engineer|acme|remote us",
@@ -285,13 +292,15 @@ _APPLICATION_KEYS = {
     11: "engineer|acme|worldwide",
     12: "engineer|acme|remote",
     13: "engineer|acme|remote us",
+    14: "engineer|acme|us ca santa clara",
+    15: "engineer|acme|us ca",
 }
 
 
-def test_applications_follow_their_job_to_the_region_keys(monkeypatch, tmp_path):
+def test_applications_follow_their_job_to_the_new_keys(monkeypatch, tmp_path):
     db = tmp_path / "m.db"
     cfg = _config(monkeypatch, db)
-    _database_before_remote_regions(db, cfg)
+    _database_before_full_places(db, cfg)
     jobs, applications = _job_keys(db), _application_keys(db)
     untouched = (
         "SELECT id, job_id, cv_profile_id, status, notes, updated_at FROM application"
@@ -458,7 +467,7 @@ def test_stored_application_still_blocks_a_duplicate_after_the_app_upgrades(
 ):
     """The app start applies the migration; the user's history keeps working."""
     db = tmp_path / "m.db"
-    _database_before_remote_regions(db, _config(monkeypatch, db))
+    _database_before_full_places(db, _config(monkeypatch, db))
     reset_engine()
     try:
         again = facade.add_to_pipeline(1, 1)
@@ -466,6 +475,10 @@ def test_stored_application_still_blocks_a_duplicate_after_the_app_upgrades(
         assert facade.mark_applied(2, 2)["application_id"] == 2
         # The application to the US role no longer stands in for the UK one.
         assert facade.add_to_pipeline(2, 1)["ok"]
+        # Nor does the one in Santa Clara for the one in San Francisco.
+        again = facade.add_to_pipeline(11, 9)
+        assert (again["ok"], again["application_id"]) == (False, 14)
+        assert facade.add_to_pipeline(12, 9)["ok"]
 
         # Pasting a stored job again finds its row; another region is a new job.
         def paste(location: str) -> int:

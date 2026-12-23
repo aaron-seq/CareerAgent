@@ -4,10 +4,11 @@ Revision ID: 8e41b7c03f9a
 Revises: 5d2f8a4c7b16
 Create Date: 2026-12-23 12:00:00
 
-Data only. Every remote location used to become "remote" in the job key, "C++"
-and "C#" became "c", and text in other scripts became nothing, so an application
-to one role counted as one to another. Keys are computed again from each job's
-own title, company and location; keys of other Latin text do not change.
+Data only. In the job key every remote location used to become "remote", other
+locations lost all but two words, "C++" and "C#" became "c", and text in other
+scripts became nothing, so an application to one role counted as one to another.
+Keys are computed again from each job's own title, company and location; keys of
+other Latin text do not change.
 
 All employers in other scripts shared one company row with an empty normalized
 name. It becomes the row of the employer whose name it shows, with its hidden
@@ -17,7 +18,7 @@ The key is copied into applications, which follow the job they belong to. These
 keep what they have:
 
 - an application whose job is gone, or that was made under another title,
-  company or location than its job has now: its region cannot be known;
+  company or location than its job has now: its full place cannot be known;
 - one whose new key another application of the same CV already has (only possible
   when two spellings of plain "remote", such as "Worldwide", become equal).
 
@@ -26,7 +27,7 @@ with the same key replaced the first. Those ids become NULL; the app then
 compares the full title and location. Downgrade does not bring them back.
 
 Downgrade computes the older keys the same way. One CV may by then have
-applications to several regions of a role, and the older key allows only one:
+applications to one role in several places, and the older key allows only one:
 the others keep the newer key, which older code does not recognize as a
 duplicate. No row is removed in either direction.
 """
@@ -124,7 +125,7 @@ def _new_location(location: str | None) -> str:
     text, remote = _REMOTE.subn(" ", text)
     if not remote:
         other = _OTHER_SCRIPT.search(location)
-        return " ".join((_fold(location).split() if other else _clean(location))[:2])
+        return _fold(location) if other else " ".join(_clean(location))
     return " ".join(["remote", *sorted(set(text.split()) - _NOT_A_REGION)])
 
 

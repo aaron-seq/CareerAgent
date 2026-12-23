@@ -57,12 +57,13 @@ def test_remote_keeps_its_region(location, expected):
         ("", ""),
         ("Berlin", "berlin"),
         ("London, UK", "london uk"),
-        ("San Francisco, CA, USA", "san francisco"),
-        ("Hybrid - New York", "hybrid new"),
+        ("San Francisco, CA, USA", "san francisco ca usa"),
+        ("US, CA, Santa Clara", "us ca santa clara"),
+        ("Hybrid - New York", "hybrid new york"),
         ("Zürich", "z rich"),
     ],
 )
-def test_places_that_are_not_remote_keep_their_stored_form(location, expected):
+def test_places_that_are_not_remote_keep_every_word(location, expected):
     assert normalize_location(location) == expected
 
 
@@ -70,8 +71,7 @@ def test_places_in_other_scripts_stay_distinct():
     places = ["東京", "大阪", "東京 Office", "大阪 Office", "Москва", "Αθήνα", None]
     places += ["Санкт-Петербург", "دبي", "الرياض", "मुंबई", "दिल्ली"]
     assert len({normalize_location(place) for place in places}) == len(places)
-    # Shortened like any other place.
-    assert normalize_location("МОСКВА, Россия, 101000") == "москва россия"
+    assert normalize_location("МОСКВА, Россия") == normalize_location("Москва Россия")
 
 
 def test_remote_vacancies_in_two_countries_have_two_keys():
@@ -115,6 +115,10 @@ def test_no_latin_character_changes_a_stored_key():
         stored = " ".join(re.sub("[^a-z0-9 ]", " ", text.lower()).split())
         assert normalize_title(text) == stored, hex(code)
         assert normalize_company_name(text) == stored, hex(code)
+        # A place of up to two words also keeps its key.
+        place = f"Ab{chr(code)}cd"
+        stored = " ".join(re.sub("[^a-z0-9 ]", " ", place.lower()).split()[:2])
+        assert normalize_location(place) == stored, hex(code)
 
 
 def test_programming_languages_are_different_titles():

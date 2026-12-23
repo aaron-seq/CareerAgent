@@ -9,6 +9,7 @@ from core.db import get_session
 from core.db.repository import JobRepository
 from core.db.tables import CVProfileRow
 from core.models import CVProfile, JobPosting
+from core.storage import LocalStorage
 
 
 def test_saved_profiles_are_recent_metadata_and_explicitly_loadable(temp_db):
@@ -78,17 +79,23 @@ def test_manual_job_save_updates_existing_posting_and_bridges_pipeline(temp_db, 
         ("東京", "大阪"),
     ],
 )
-def test_pasted_jobs_in_two_places_do_not_overwrite_each_other(temp_db, first, second):
-    ids = [
-        facade.persist_manual_job(
-            JobPosting(
-                title="Engineer", company="Acme", location=place, description=place
-            )
+def test_one_title_in_two_places_is_two_jobs_everywhere(
+    temp_db, tmp_path, first, second
+):
+    storage = LocalStorage(str(tmp_path / "data"))
+    ids, files = [], set()
+    for place in (first, second):
+        job = JobPosting(
+            title="Engineer", company="Acme", location=place, description=place
         )
-        for place in (first, second)
-    ]
+        ids.append(facade.persist_manual_job(job))
+        files.add(storage.save_job_posting(job))
     assert ids[0] != ids[1]
     assert [facade.job_for_drafting(i).description for i in ids] == [first, second]
+    assert len(files) == 2
+    cv_id = facade.persist_cv(CVProfile(name="Synthetic", raw_text="CV"))
+    assert [facade.add_to_pipeline(i, cv_id)["ok"] for i in ids] == [True, True]
+    assert [facade.add_to_pipeline(i, cv_id)["ok"] for i in ids] == [False, False]
 
 
 def test_older_saved_profiles_are_reachable_in_a_stable_order(temp_db, monkeypatch):
