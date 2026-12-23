@@ -828,6 +828,7 @@ def _application_card(app, job, as_of: datetime) -> dict[str, Any]:
         "job_id": job.id if job else None,
         "title": job.title if job else "(job removed)",
         "company": job.company_name if job else "",
+        "location": (job.location or "") if job else "",
         "url": job.url if job else None,
         "status": app.status.value,
         "notes": app.notes or "",

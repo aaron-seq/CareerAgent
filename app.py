@@ -458,6 +458,7 @@ init_session_state()
 # keeps what someone typed or chose while they look at another page.
 _KEPT_WIDGETS = (
     "application_detail",
+    "draft_job_selection",
     "import_cv_text",
     "discovery_mode",
     "careers_url",
@@ -2084,6 +2085,11 @@ def page_discovery():
             with col2:
                 if st.button("Remove", key=f"remove_{i}"):
                     st.session_state.selected_jobs.pop(i)
+                    chosen = st.session_state.get("draft_job_selection", 0)
+                    if i <= chosen:  # the job chosen in Draft Studio moves up
+                        st.session_state.draft_job_selection = (
+                            chosen - 1 if i < chosen else 0
+                        )
                     _rerun()
 
         if st.button(
@@ -3433,7 +3439,7 @@ def page_pipeline():
             for card in cards:
                 flag = " ⚠️" if card.get("overdue") else ""
                 st.caption(f"{plain(card['title'])}{flag}")
-                st.caption(f"_{plain(card['company'])}_")
+                st.caption(_company_and_place(card))
                 if status in next_status:
                     st.button(
                         f"Move to {next_status[status].title()}",
@@ -3447,7 +3453,7 @@ def page_pipeline():
     if withdrawn:
         with st.expander(f"Withdrawn ({len(withdrawn)})"):
             for card in withdrawn:
-                st.write(plain(f"{card['title']} — {card['company']}"))
+                st.write(f"{plain(card['title'])} — {_company_and_place(card)}")
 
     _render_application_detail(board, statuses)
 
@@ -3475,6 +3481,17 @@ def page_pipeline():
             c[2].metric("Interview → Offer", f"{conv.get('interview_to_offer', 0):.0%}")
 
 
+def _application_name(status: str, card: dict) -> str:
+    facts = ", ".join(filter(None, [card.get("location"), status]))
+    return f"{card['title']} — {card['company']} ({facts}) · #{card['application_id']}"
+
+
+def _company_and_place(card: dict) -> str:
+    """One title can be open in two cities at one company."""
+    place = f" · {plain(card['location'])}" if card.get("location") else ""
+    return f"_{plain(card['company'])}_{place}"
+
+
 def _render_application_detail(board: dict, statuses: list):
     """Full-width editor for one application.
 
@@ -3495,10 +3512,7 @@ def _render_application_detail(board: dict, statuses: list):
     choice = st.selectbox(
         "Application",
         list(cards_by_id),
-        format_func=lambda app_id: (
-            f"{cards_by_id[app_id][1]['title']} — {cards_by_id[app_id][1]['company']} "
-            f"({cards_by_id[app_id][0]}) · #{app_id}"
-        ),
+        format_func=lambda app_id: _application_name(*cards_by_id[app_id]),
         key="application_detail",
         label_visibility="collapsed",
     )

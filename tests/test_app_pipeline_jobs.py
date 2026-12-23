@@ -229,6 +229,16 @@ def test_filters_reach_jobs_beyond_the_first_page(temp_db, tmp_path, label, valu
     assert not any(button.label == "Clear filters" for button in app.button)
 
 
+def test_clear_filters_returns_to_the_first_page(temp_db, tmp_path):
+    _many_jobs()
+    app = _app(tmp_path)
+    _input(app, "Search text").set_value("engineer").run()
+    _button(app, "Show more").click().run()
+    assert len(_cards(app)) == 30
+    _button(app, "Clear filters").click().run()
+    assert len(_cards(app)) == 25
+
+
 def test_filters_start_empty_whatever_the_saved_preferences_are(temp_db, tmp_path):
     _many_jobs(2)
     app = _app(
