@@ -43,6 +43,7 @@ from .enrichment import (
     filter_remote,
     is_internship,
     is_new_grad,
+    matches_words,
 )
 from .fetching import PoliteFetcher, RobotsDisallowed, detect, extract_jsonld_jobs
 from .ingestion import (
@@ -556,7 +557,7 @@ def refresh_matches(cv: CVProfile) -> int:
         return ScoringService(session, embedder=embedder).score_all(cv)
 
 
-def top_jobs(
+def search_jobs(
     limit: int = 25,
     min_score: float = 0.0,
     remote_only: bool = False,
@@ -565,12 +566,26 @@ def top_jobs(
     internships_only: bool = False,
     sponsors_visa_only: bool = False,
     cv: CVProfile | None = None,
-) -> list[dict[str, Any]]:
-    """Non-duplicate jobs, best match first, with optional filters applied.
+    query: str = "",
+    location: str = "",
+    source: str = "",
+) -> dict[str, Any]:
+    """Non-duplicate jobs, best match first, filtered before ``limit`` applies.
 
     Pass the active ``cv``: stored scores are shared by every session, so only
     those computed from this CV and the current posting are shown, filtered or
     ranked. Any other score is withheld and flagged ``score_stale``.
+
+    ``query`` (title, company, description) and ``location`` are plain text
+    searches in which every word must occur; a remote job also answers
+    "remote". ``source`` is one of the returned ``sources``. Returns:
+
+    - ``jobs``: at most ``limit`` cards
+    - ``total``: how many jobs pass the filters, shown or not
+    - ``available``: how many jobs there are without any filter
+    - ``stale_scores``: how many pass every filter except ``min_score`` but
+      hold an out-of-date score, which a minimum therefore hides
+    - ``sources``: every source among the available jobs
     """
     with get_session() as session:
         rows = JobRepository(session).list(include_duplicates=False)
@@ -590,7 +605,23 @@ def top_jobs(
                 for r in rows
                 if normalize_company_name(r.company_name or "") not in blacklisted
             ]
+        available = len(rows)
+        sources = sorted({r.source for r in rows})
 
+        if source:
+            rows = [r for r in rows if r.source == source]
+        if location.strip():
+            rows = [
+                r
+                for r in rows
+                if matches_words(location, r.location, "remote" if r.remote else None)
+            ]
+        if query.strip():
+            rows = [
+                r
+                for r in rows
+                if matches_words(query, r.title, r.company_name, r.description)
+            ]
         if remote_only:
             rows = filter_remote(rows)
         if max_ghost_score is not None:
@@ -619,14 +650,25 @@ def top_jobs(
                 [r for r in rows if r.id not in stale], min_score
             )
 
-        return [
-            _job_to_dict(
-                r,
-                companies.get(r.company_id) if r.company_id else None,
-                stale.get(r.id),
-            )
-            for r in rank_jobs(rows, stale)[:limit]
-        ]
+        return {
+            "jobs": [
+                _job_to_dict(
+                    r,
+                    companies.get(r.company_id) if r.company_id else None,
+                    stale.get(r.id),
+                )
+                for r in rank_jobs(rows, stale)[:limit]
+            ],
+            "total": len(rows),
+            "available": available,
+            "stale_scores": len(stale),
+            "sources": sources,
+        }
+
+
+def top_jobs(limit: int = 25, **filters: Any) -> list[dict[str, Any]]:
+    """Just the cards of :func:`search_jobs`, which documents the filters."""
+    return search_jobs(limit=limit, **filters)["jobs"]
 
 
 def _job_to_dict(row, company=None, stale_reason: str | None = None) -> dict[str, Any]:
