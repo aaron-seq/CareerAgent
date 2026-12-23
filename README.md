@@ -285,7 +285,7 @@ python -m scripts.check              # the same checks as CI, except audit and D
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The
 [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in the project.
 
-[![Contributors](https://contrib.rocks/image?repo=aaron-seq/CareerAgent)](https://github.com/aaron-seq/CareerAgent/graphs/contributors)
+Thank you to [everyone who has contributed](https://github.com/aaron-seq/CareerAgent/graphs/contributors).
 
 ## License
 
