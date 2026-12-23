@@ -87,7 +87,7 @@ function load(elements) {
     document: {
       querySelectorAll: (sel) =>
         elements.filter((el) => sel.split(',').some((s) => matches(el, s.trim()))),
-      getElementById: () => null,
+      getElementById: (id) => elements.find((el) => el.id === id) || null,
     },
     chrome: { runtime: { onMessage: { addListener: (fn) => (listener = fn) } } },
   };
@@ -362,4 +362,50 @@ test('an option the person cannot pick is never picked for them', () => {
   );
   load(locked)(PROFILE);
   assert.equal(locked[0].checked, false);
+});
+
+test('fields about someone else are flagged with the surrounding DOM taken into account (#65)', () => {
+  const reference = new FakeEl('fieldset', {}, { props: { querySelector: () => ({ textContent: 'Reference 1' }) } });
+  const ariaGroup = new FakeEl('div', { role: 'group', 'aria-label': 'Emergency contact' });
+  const hint = new FakeEl('p', { id: 'hint' }, { props: { textContent: "Your referee's email" } });
+  const part = new FakeEl('span', { id: 'part' }, { props: { textContent: 'Employer' } });
+  const manual = [
+    new FakeEl('input', { type: 'text' }, { label: 'Name', parent: reference }),
+    new FakeEl('input', { type: 'tel' }, { label: 'Phone', parent: ariaGroup }),
+    new FakeEl('input', { type: 'email', 'aria-describedby': 'hint' }, { label: 'Email' }),
+    new FakeEl('input', { type: 'text', 'aria-labelledby': 'missing part' }, { label: 'Name' }),
+    new FakeEl('input', { type: 'text', autocomplete: 'section-a shipping country-name' }, { label: 'Location' }),
+  ];
+  const own = new FakeEl('input', { type: 'text', autocomplete: 'section-me name' }, { label: 'Name' });
+  const essay = new FakeEl('textarea', {}, { label: 'Name a project you are proud of' });
+  const result = load([...manual, own, essay, hint, part])(PROFILE);
+  for (const el of manual) {
+    assert.equal(el.value, '');
+    assert.match(el.style.outline, /#f59e0b/);
+  }
+  assert.equal(own.value, 'Ada Lovelace');
+  assert.equal(essay.style.outline, undefined);
+  assert.equal(result.filled, 1);
+  assert.deepEqual([...result.needsYou].sort(), ['Email', 'Location', 'Name', 'Phone']);
+});
+
+test('a radio group is read from its legend and group label, not from its options', () => {
+  const group = (legend, ariaLabel) => {
+    const box = new FakeEl('div', { role: 'radiogroup', 'aria-label': ariaLabel });
+    return ['Yes', 'No'].map((value) => {
+      const el = new FakeEl('input', { type: 'radio', name: legend + ariaLabel, value, 'aria-label': value }, {
+        label: value, fieldset: fieldset(legend), props: { checked: false },
+      });
+      el.closest = (selector) => ({ fieldset: el.fieldset, '[role=radiogroup]': box })[selector] || null;
+      return el;
+    });
+  };
+  const uk = 'Are you authorized to work in the UK?';
+  const agree = group(uk, uk);
+  const conflict = group(uk, 'Are you authorized to work in the US?');
+  const result = load([...agree, ...conflict])(PROFILE);
+  assert.equal(agree[0].checked, true);
+  assert.equal(conflict[0].checked || conflict[1].checked, false);
+  assert.equal(result.answered, 1);
+  assert.deepEqual([...result.needsYou], [uk]);
 });
