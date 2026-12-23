@@ -209,6 +209,34 @@ def _attempt(action: str, write: Callable[..., dict[str, Any]], *args) -> dict:
         }
 
 
+def _score_jobs(done: str) -> bool:
+    """Score the stored jobs for the active CV; ``done`` already succeeded.
+
+    A failure must not read as a failure of that earlier step, so it becomes a
+    notice of its own that stays until scoring works.
+    """
+    try:
+        if st.session_state.cv_profile:
+            facade.refresh_matches(st.session_state.cv_profile)
+        st.session_state.match_refresh_warning = None
+        return True
+    except Exception as exc:
+        _log_failure("Scoring jobs", exc)
+        st.session_state.match_refresh_warning = (
+            f"{done}, but job matches could not be updated. Choose Re-score matches "
+            "in Pipeline to score them."
+        )
+        return False
+
+
+def _score_imported_jobs() -> None:
+    with st.spinner("Scoring against your CV..."):
+        scored = _score_jobs("The jobs are saved")
+    # Pipeline shows the notice further down, with the button that fixes it.
+    if not scored and st.session_state.page != "pipeline":
+        st.warning(st.session_state.match_refresh_warning)
+
+
 def _use_profile(profile: CVProfile, cv_id: int | None = None) -> None:
     """Replace the active profile and invalidate its generated UI material."""
     st.session_state.cv_profile = profile
@@ -223,15 +251,8 @@ def _use_profile(profile: CVProfile, cv_id: int | None = None) -> None:
             ("draft_subject_", "draft_body_", "cover_text_")
         ):
             del st.session_state[key]
-    try:
-        with st.spinner("Updating job matches for this CV..."):
-            facade.refresh_matches(profile)
-        st.session_state.match_refresh_warning = None
-    except Exception:
-        st.session_state.match_refresh_warning = (
-            "Your CV is ready, but job matches could not be updated. Choose "
-            "Re-score matches in Pipeline to score them."
-        )
+    with st.spinner("Updating job matches for this CV..."):
+        _score_jobs("Your CV is ready")
 
 
 def _select_job(job: JobPosting) -> bool:
@@ -254,8 +275,6 @@ def _select_job(job: JobPosting) -> bool:
     try:
         job_id = facade.persist_manual_job(job)
         st.session_state.selected_job_refs[facade.workspace_job_key(job)] = job_id
-        if st.session_state.cv_profile:
-            facade.refresh_matches(st.session_state.cv_profile)
     except Exception as exc:
         _log_failure("Saving a selected job", exc)
         _flash(
@@ -265,6 +284,7 @@ def _select_job(job: JobPosting) -> bool:
             "discovery",
         )
         return False
+    _score_jobs("The job is saved")
     _flash(
         f"Added {name}. It is in Pipeline and ready in Draft Studio.",
         slot="discovery",
@@ -1794,9 +1814,7 @@ def page_discovery():
                         f"Stored {result['stored']} job(s) via {method}. "
                         "See them scored on the Pipeline screen."
                     )
-                    if st.session_state.cv_profile:
-                        with st.spinner("Scoring against your CV..."):
-                            facade.refresh_matches(st.session_state.cv_profile)
+                    _score_imported_jobs()
                 else:
                     for problem in dict.fromkeys(
                         discovery_problem(err) for err in result["errors"]
@@ -1869,11 +1887,11 @@ def page_discovery():
                         f"Stored {result.upserted} job(s) from {board}. "
                         "See them scored on the Pipeline screen."
                     )
-                    if st.session_state.cv_profile:
-                        with st.spinner("Scoring against your CV..."):
-                            facade.refresh_matches(st.session_state.cv_profile)
+                    _score_imported_jobs()
                 else:
                     st.warning("No jobs returned. Try different keywords.")
+                for warning in result.warnings:
+                    st.warning(warning)
 
         notice = facade.attribution_notice(provider)
         if notice:
@@ -3266,8 +3284,7 @@ def page_pipeline():
                         st.success(
                             f"Fetched {result.fetched}, stored {result.upserted} jobs."
                         )
-                        if st.session_state.cv_profile:
-                            facade.refresh_matches(st.session_state.cv_profile)
+                        _score_imported_jobs()
                     for warning in getattr(result, "warnings", []):
                         st.warning(warning)
                 except Exception as exc:

@@ -10,6 +10,7 @@ from streamlit.testing.v1 import AppTest
 from core import facade
 from core.db import get_session
 from core.db.repository import JobRepository
+from core.ingestion import IngestionResult
 from core.models import CVProfile, JobPosting
 from core.storage import LocalStorage
 
@@ -269,3 +270,71 @@ def test_nothing_saved_no_match_and_failure_read_differently(
     assert not any("No saved job" in message for message in _messages(app))
     assert not any("raw detail" in message for message in _messages(app))
     assert _input(app, "Search text").value == "astronaut"
+
+
+# -- Importing and scoring are separate results ----------------------------- #
+
+
+def _import_from_careers_page(app):
+    _input(app, "Careers page or job board URL").set_value("https://jobs.example.test")
+    _button(app, "Discover jobs").click().run()
+
+
+def _import_from_job_board(app):
+    app.radio(key="discovery_mode").set_value("Job boards (API)").run()
+    _button(app, "Search job boards").click().run()
+
+
+def _import_by_board_name(app):
+    _input(app, "Board slug").set_value("example").run()
+    _button(app, "Ingest").click().run()
+
+
+@pytest.mark.parametrize(
+    ("page", "run_import"),
+    [
+        ("discovery", _import_from_careers_page),
+        ("discovery", _import_from_job_board),
+        ("pipeline", _import_by_board_name),
+    ],
+)
+def test_a_scoring_failure_does_not_hide_a_successful_import(
+    temp_db, tmp_path, monkeypatch, page, run_import
+):
+    warning = "Partial import: continue with offset 250."
+    result = IngestionResult("board", fetched=250, upserted=250, warnings=[warning])
+    found = {"stored": 250, "method": "jsonld", "errors": [], "warnings": [warning]}
+    monkeypatch.setattr(facade, "ingest_ats", Mock(return_value=result))
+    monkeypatch.setattr(facade, "ingest_aggregator", Mock(return_value=result))
+    monkeypatch.setattr(facade, "discover_from_url", Mock(return_value=found))
+    monkeypatch.setattr(facade, "refresh_matches", Mock(side_effect=OSError("raw")))
+    app = _app(tmp_path, page, cv_profile=PYTHON_CV)
+    run_import(app)
+    assert not app.exception
+    assert any("tored 250 job" in item.value for item in app.success)
+    assert not app.error
+    warnings = [item.value for item in app.warning]
+    assert warning in warnings
+    [scoring] = [item for item in warnings if "could not be updated" in item]
+    assert "Re-score matches" in scoring and "jobs are saved" in scoring
+
+    # It stays until scoring works, wherever the person goes next.
+    app.button(key="nav_export").click().run()
+    assert any("could not be updated" in item.value for item in app.warning)
+
+
+def test_a_pasted_job_that_was_saved_but_not_scored_says_which(
+    temp_db, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(facade, "refresh_matches", Mock(side_effect=OSError("raw")))
+    app = _app(tmp_path, "discovery", cv_profile=PYTHON_CV)
+    app.radio(key="discovery_mode").set_value("Paste Job Description").run()
+    next(a for a in app.text_area if a.label == "Paste Job Description").set_value("x")
+    _input(app, "Job Title").set_value("Engineer")
+    _input(app, "Company Name").set_value("Example")
+    _button(app, "Add Job").click().run()
+    assert not app.exception
+    assert any("Added Engineer at Example" in item.value for item in app.success)
+    [warning] = [item.value for item in app.warning]
+    assert "could not be updated" in warning
+    assert facade.search_jobs()["available"] == 1
