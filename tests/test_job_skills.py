@@ -115,6 +115,31 @@ def test_requirement_sentences_do_not_become_word_lists():
     assert _keywords(CVProfile(), job) == {"python", "terraform"}
 
 
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "You will excel in a fast-paced environment.",
+        "You react quickly to incidents and give a swift answer.",
+        "Inspect vehicles for rust.",
+    ],
+)
+def test_ordinary_words_are_not_read_as_technologies(prose):
+    listed = JobPosting(title="Role", company="Example", requirements=[prose])
+    described = JobPosting(title="Role", company="Example", description=prose)
+    assert job_skills(listed) == job_skills(described) == []
+
+
+def test_technologies_named_like_ordinary_words_are_still_recognized():
+    named = "Excel, React, Swift and Rust. MS EXCEL reports."
+    job = JobPosting(title="Role", company="Example", description=named)
+    assert job_skills(job) == ["excel", "react", "swift", "rust"]
+    # A skill list needs no capitals: nobody lists the verb.
+    bare = JobPosting(title="Role", company="Example", requirements=["react"])
+    assert job_skills(bare) == ["react"]
+    cv = CVProfile(skills=["excel", "react, swift", "rust (hobby)"])
+    assert score_job(cv, job, HashingEmbedder()).missing_keywords == []
+
+
 def test_nothing_recognized_is_said_rather_than_invented():
     result = score_job(CVProfile(skills=["Python"]), TEACHING, HashingEmbedder())
     assert result.matched_keywords == result.missing_keywords == []

@@ -25,7 +25,7 @@ from .embeddings import Embedder, cosine_similarity, get_embedder, tokenize
 
 # Stored with every score. Bump it whenever the same CV and posting would score
 # or explain differently, so earlier results read as out of date.
-SCORING_VERSION = 2
+SCORING_VERSION = 3
 
 # Weighting of the two signals in the final score.
 _SEMANTIC_WEIGHT = 0.6
