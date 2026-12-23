@@ -38,16 +38,17 @@ release yet, so everything since the project started is under **Unreleased**.
 ### Fixed
 
 - **Jobs:** openings in different places are no longer hidden as duplicates
-  ([#67](https://github.com/aaron-seq/CareerAgent/issues/67)), and applying to a
-  remote role for one region does not block the same role for another
+  ([#67](https://github.com/aaron-seq/CareerAgent/issues/67)), and applying in one
+  place does not block the same role in another
   ([#75](https://github.com/aaron-seq/CareerAgent/issues/75)). Importing a page
   again updates its jobs instead of copying them, and two employers no longer
   overwrite each other or share company details
   ([#96](https://github.com/aaron-seq/CareerAgent/issues/96),
-  [#97](https://github.com/aaron-seq/CareerAgent/issues/97)). Ranges such as
-  "$60-80k" and currencies such as CAD are read correctly, and unclear salary
-  text gives no number
-  ([#98](https://github.com/aaron-seq/CareerAgent/issues/98)).
+  [#97](https://github.com/aaron-seq/CareerAgent/issues/97)). Titles, places and
+  company names in every script are kept. If you had hidden an employer whose name
+  is not in Latin letters, check that it is still hidden. Ranges such as "$60-80k"
+  and currencies such as CAD are read correctly, and unclear salary text gives no
+  number ([#98](https://github.com/aaron-seq/CareerAgent/issues/98)).
 - **Scores:** a saved score belongs to one CV and one version of the job, and is
   marked when either changes
   ([#73](https://github.com/aaron-seq/CareerAgent/issues/73)).
