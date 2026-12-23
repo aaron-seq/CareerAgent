@@ -331,7 +331,8 @@ def _save_draft_locally(draft: EmailDraft) -> bool:
     except Exception as exc:
         _log_failure("Saving an email draft", exc)
         return False
-    st.session_state.draft_history.append(draft)
+    # A copy: the open draft keeps changing with the editor.
+    st.session_state.draft_history.append(draft.model_copy(deep=True))
     return True
 
 
@@ -2699,13 +2700,22 @@ def page_draft_studio():
                                     lia,
                                     gmail_client=st.session_state.gmail_client,
                                 )
-                                st.session_state.current_draft = prepared
-                                st.session_state.draft_history.append(prepared)
-                                st.session_state.storage.save_email_draft(prepared)
-                                st.success(f"Draft created: {prepared.gmail_draft_id}")
                             except Exception as exc:
                                 _log_failure("Creating a Gmail draft", exc)
                                 st.error(_gmail_problem(exc, cfg))
+                            else:
+                                st.session_state.current_draft = prepared
+                                created = prepared.gmail_draft_id
+                                if _save_draft_locally(prepared):
+                                    st.success(f"Draft created: {created}")
+                                else:
+                                    st.warning(
+                                        f"Draft created in Gmail: {created}. Only "
+                                        "the copy on this computer could not be "
+                                        "saved. Choose Save Local to try that again. "
+                                        "Creating it again would add a second Gmail "
+                                        "draft."
+                                    )
 
             with col2:
                 save_local = st.button("Save Local", use_container_width=True)
@@ -2719,11 +2729,19 @@ def page_draft_studio():
                         wa_draft = engine.generate_whatsapp_message(
                             st.session_state.cv_profile, current_job, phone=None
                         )
-                        st.session_state.current_wa_draft = wa_draft
-                        st.session_state.storage.save_whatsapp_draft(wa_draft)
                     except Exception as exc:
                         _log_failure("Drafting a WhatsApp message", exc)
                         st.error(f"No message was drafted. {ai_problem(exc)}")
+                    else:
+                        st.session_state.current_wa_draft = wa_draft
+                        try:
+                            st.session_state.storage.save_whatsapp_draft(wa_draft)
+                        except Exception as exc:
+                            _log_failure("Saving a WhatsApp message", exc)
+                            st.warning(
+                                "Your message is below, but its copy could not be "
+                                "saved. Copy the text before you leave this page."
+                            )
 
             if save_local:
                 if _save_draft_locally(draft):

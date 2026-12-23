@@ -7,7 +7,13 @@ from streamlit.testing.v1 import AppTest
 
 from core import facade
 from core.llm import LocalLLMClient
-from core.models import ContactCandidate, CVProfile, EmailDraft, JobPosting
+from core.models import (
+    ContactCandidate,
+    CVProfile,
+    EmailDraft,
+    JobPosting,
+    WhatsAppDraft,
+)
 from core.storage import LocalStorage
 
 
@@ -82,6 +88,62 @@ def test_opt_out_after_preview_is_rechecked_at_gmail_action(
     assert not at.exception
     gmail.create_draft.assert_not_called()
     assert any("suppression" in error.value for error in at.error)
+
+
+def _click(at, label):
+    next(button for button in at.button if button.label == label).click().run()
+    assert not at.exception
+
+
+def test_a_failed_local_copy_is_not_reported_as_a_gmail_failure(
+    temp_db, tmp_path, monkeypatch
+):
+    """The draft is in Gmail; trying the whole action again would add another."""
+    at, gmail = _draft_studio(tmp_path, monkeypatch)
+    storage = at.session_state["storage"]
+    real = storage.save_email_draft
+    monkeypatch.setattr(storage, "save_email_draft", Mock(side_effect=OSError("raw")))
+    _click(at, "Create Gmail Draft")
+    assert not at.error
+    [warning] = [item.value for item in at.warning]
+    assert "synthetic-draft-id" in warning and "Save Local" in warning
+    assert "raw" not in warning
+    assert at.session_state["draft_history"] == []
+
+    monkeypatch.setattr(storage, "save_email_draft", real)
+    _click(at, "Save Local")
+    assert gmail.create_draft.call_count == 1
+    [filename] = storage.list_email_drafts()
+    assert storage.load_email_draft(filename).gmail_draft_id == "synthetic-draft-id"
+    assert len(at.session_state["draft_history"]) == 1
+
+
+def test_history_keeps_what_was_saved_not_later_edits(temp_db, tmp_path, monkeypatch):
+    at, _ = _draft_studio(tmp_path, monkeypatch)
+    _click(at, "Save Local")
+    body = next(area for area in at.text_area if area.label == "Body")
+    body.set_value("Edited later").run()
+    [saved] = at.session_state["draft_history"]
+    assert saved.body == "I would love to discuss Example's role."
+
+
+def test_a_whatsapp_message_is_shown_when_its_copy_cannot_be_saved(
+    temp_db, tmp_path, monkeypatch
+):
+    at, _ = _draft_studio(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "core.personalization.PersonalizationEngine.generate_whatsapp_message",
+        lambda *_, **__: WhatsAppDraft(
+            message="Hello there", click_to_chat_url="https://wa.me/?text=Hello"
+        ),
+    )
+    monkeypatch.setattr(
+        at.session_state["storage"], "save_whatsapp_draft", Mock(side_effect=OSError())
+    )
+    _click(at, "WhatsApp Link")
+    assert not at.error
+    assert any("copy could not be saved" in item.value for item in at.warning)
+    assert any(item.value == "Hello there" for item in at.code)
 
 
 def test_initialize_does_not_connect_an_uninstalled_model(temp_db, monkeypatch):
