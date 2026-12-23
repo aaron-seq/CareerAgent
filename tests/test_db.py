@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
@@ -117,6 +118,99 @@ def test_job_upsert_updates_fields(session):
     assert rows[0].description == "new"
 
 
+def _posting(**changes) -> JobPosting:
+    facts = {"title": "Engineer", "company": "Globex", "location": "Berlin"}
+    return JobPosting(**{**facts, **changes})
+
+
+def test_repeated_upsert_without_source_id_updates_one_row(session):
+    repo = JobRepository(session)
+    first = repo.upsert(_posting(description="old"), source="legacy_import")
+    second = repo.upsert(
+        _posting(description="new", url="https://example.com/1"),
+        source="legacy_import",
+    )
+    # A later copy without the link neither splits off nor erases it.
+    third = repo.upsert(_posting(description="newest"), source="legacy_import")
+    assert first.id == second.id == third.id
+    assert repo.count() == 1
+    assert first.description == "newest"
+    assert first.url == "https://example.com/1"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"location": "Munich"},
+        {"location": None},
+        {"title": "Designer"},
+        {"company": "Initech"},
+        {"url": "https://example.com/2"},
+        # The dedup key drops these differences; overwriting must not.
+        {"title": "Engineer (C++)", "_first": {"title": "Engineer (C#)"}},
+        {"location": "San Jose, CA", "_first": {"location": "San Jose, Costa Rica"}},
+    ],
+)
+def test_different_postings_without_source_id_stay_apart(session, other):
+    repo = JobRepository(session)
+    one = {"url": "https://example.com/1", **other.get("_first", {})}
+    two = {**one, **{key: value for key, value in other.items() if key != "_first"}}
+    for _ in range(2):
+        first = repo.upsert(_posting(**one), source="legacy_import")
+        second = repo.upsert(_posting(**two), source="legacy_import")
+        assert first.id != second.id
+    assert repo.count() == 2
+
+
+def test_fallback_is_scoped_to_the_source_and_to_rows_without_an_id(session):
+    repo = JobRepository(session)
+    provider = repo.upsert(_posting(), source="lever", source_id="abc")
+    same_source = repo.upsert(_posting(), source="lever")
+    other_source = repo.upsert(_posting(), source="legacy_import")
+    assert len({provider.id, same_source.id, other_source.id}) == 3
+    assert provider.source_id == "abc"
+
+
+def test_ambiguous_match_by_missing_url_overwrites_neither(session):
+    repo = JobRepository(session)
+    for n in (1, 2):
+        repo.upsert(_posting(url=f"https://example.com/{n}"), source="legacy_import")
+    unknown = repo.upsert(_posting(), source="legacy_import")
+    again = repo.upsert(_posting(), source="legacy_import")
+    assert unknown.id == again.id
+    assert repo.count() == 3
+
+
+def test_rows_duplicated_by_older_imports_are_kept_and_the_first_is_updated(session):
+    """No cleanup: an application may refer to any of the copies."""
+    copies = [job_to_row(_posting(), "legacy_import") for _ in range(3)]
+    session.add_all(copies)
+    session.commit()
+    application = ApplicationRepository(session).create(copies[1])
+    repo = JobRepository(session)
+    assert repo.upsert(_posting(description="new"), "legacy_import").id == copies[0].id
+    assert repo.count() == 3
+    assert application.job_id == copies[1].id
+
+
+@pytest.mark.parametrize("missing", ["None", ""])
+def test_stringified_missing_id_does_not_join_unrelated_postings(session, missing):
+    """Adapters write ``str(item.get("id"))``, which is "None" without an id."""
+    repo = JobRepository(session)
+    first = repo.upsert(_posting(), source="lever", source_id=missing)
+    second = repo.upsert(_posting(title="Designer"), source="lever", source_id=missing)
+    assert first.id != second.id
+    assert first.source_id is None
+    assert repo.upsert(_posting(), source="lever", source_id=missing).id == first.id
+
+
+def test_upsert_keeps_a_description_the_source_failed_to_repeat(session):
+    repo = JobRepository(session)
+    repo.upsert(_posting(description="full text"), source="x", source_id="1")
+    row = repo.upsert(_posting(description="  "), source="x", source_id="1")
+    assert row.description == "full text"
+
+
 def test_cv_repository_encrypts_and_roundtrips(session):
     profile = CVProfile(
         name="Ada Lovelace",
@@ -200,6 +294,13 @@ def test_import_legacy_json(session, tmp_path):
     assert counts["job_postings"] == 1
     assert counts["cv_profiles"] == 1
     assert JobRepository(session).count() == 1
+
+    # Importing the same directory again refreshes the job instead of adding one.
+    job["description"] = "ML and statistics"
+    (data_dir / "job_postings" / "job1.json").write_text(json.dumps(job))
+    import_legacy_json(session, str(data_dir))
+    (row,) = JobRepository(session).list()
+    assert row.description == "ML and statistics"
 
 
 def test_import_legacy_json_missing_dir_is_safe(session, tmp_path):
