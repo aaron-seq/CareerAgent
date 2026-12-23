@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from itertools import permutations
+
+import pytest
+
 from core.db.repository import JobRepository
 from core.matching import (
     DedupItem,
@@ -198,9 +202,111 @@ def test_compute_duplicates_fuzzy_same_company():
     assert 3 not in mapping  # different company -> not a duplicate
 
 
+def _same_role(*locations: str | None) -> list[DedupItem]:
+    """One employer and title; every row shares a key, as a lossy key would."""
+    return [
+        DedupItem(n, "Software Engineer", "Acme", location, "software engineer|acme|x")
+        for n, location in enumerate(locations, start=1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("London", "Berlin"),
+        ("Remote - US", "Remote - UK"),
+        ("Remote", "Remote - US"),
+        ("Berlin", "Remote, Berlin"),
+        ("San Jose, CA", "San Jose, Costa Rica"),
+        ("Portland, OR", "Portland, ME"),
+        ("Germany", "Berlin, Germany"),
+        ("東京", "大阪"),
+        # An unknown location is not evidence that two vacancies are one.
+        (None, "London"),
+        ("London", "  "),
+    ],
+)
+@pytest.mark.parametrize("same_key", [True, False])
+def test_different_or_unproven_locations_are_not_duplicates(first, second, same_key):
+    items = _same_role(first, second)
+    if not same_key:
+        items[1].dedup_key = "other"  # only the fuzzy title rule is left
+    assert compute_duplicates(items) == {}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("London", "london "),
+        ("San Francisco, CA", "San Francisco, California, United States"),
+        ("San Francisco", "San Francisco, CA, USA"),
+        ("New York, NY", "New York, New York"),
+        ("London, UK", "London, England, United Kingdom"),
+        ("Remote - US", "Remote (United States)"),
+        ("Remote, USA only", "U.S. Remote"),
+        ("Remote", "Anywhere"),
+        ("Work from home", "100% Remote"),
+        ("Remote in the UK", "Remote - United Kingdom"),
+        ("Zürich", "Zurich, Switzerland"),
+        ("東京", "東京"),
+        (None, ""),
+    ],
+)
+@pytest.mark.parametrize("same_key", [True, False])
+def test_same_place_from_two_sources_is_a_duplicate(first, second, same_key):
+    items = _same_role(first, second)
+    if not same_key:
+        items[1].dedup_key = "other"
+    assert compute_duplicates(items) == {2: 1}
+
+
+@pytest.mark.parametrize(
+    "locations",
+    [
+        ("London", None, "Berlin"),
+        ("San Jose, CA", "San Jose", "San Jose, Costa Rica"),
+        ("Remote - US", "Remote", "Remote - UK"),
+    ],
+)
+def test_a_vague_location_never_joins_two_different_places(locations):
+    for order in permutations(locations):
+        mapping = compute_duplicates(_same_role(*order))
+        kept = {n: mapping.get(n, n) for n in (1, 2, 3)}
+        first, last = (order.index(locations[i]) + 1 for i in (0, 2))
+        assert kept[first] != kept[last]
+
+
 # --------------------------------------------------------------------------- #
 # DB-facing services
 # --------------------------------------------------------------------------- #
+
+
+def test_recompute_restores_vacancies_hidden_by_an_earlier_run(session):
+    jobs = JobRepository(session)
+    posted = {
+        city: jobs.upsert(
+            JobPosting(
+                title="Software Engineer",
+                company="Acme",
+                location=city,
+                url=f"https://example.com/{city}",
+            ),
+            "greenhouse",
+            city,
+        )
+        for city in ("London", "Berlin")
+    }
+    hidden = posted["Berlin"]
+    hidden.is_duplicate, hidden.canonical_job_id = True, posted["London"].id
+    session.commit()
+    identity = {city: (row.id, row.url) for city, row in posted.items()}
+
+    for _ in range(2):
+        assert DedupService(session).run() == 0
+        session.commit()
+        assert {row.location for row in jobs.list()} == {"London", "Berlin"}
+    assert hidden.canonical_job_id is None
+    assert {city: (row.id, row.url) for city, row in posted.items()} == identity
 
 
 def test_dedup_service_flags_rows(session):
