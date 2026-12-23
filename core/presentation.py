@@ -48,7 +48,9 @@ def format_salary(
 
     if minimum and maximum and maximum != minimum:
         return f"{prefix}{money(minimum)}–{money(maximum)}"
-    return f"{prefix}{money(minimum or maximum or 0)}"
+    if not maximum:
+        return f"from {prefix}{money(minimum or 0)}"
+    return f"{'' if minimum else 'up to '}{prefix}{money(maximum)}"
 
 
 def format_relative_date(

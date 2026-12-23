@@ -66,6 +66,8 @@ release yet, so everything since the project started is under **Unreleased**.
   [#92](https://github.com/aaron-seq/CareerAgent/issues/92),
   [#93](https://github.com/aaron-seq/CareerAgent/issues/93),
   [#99](https://github.com/aaron-seq/CareerAgent/issues/99)).
+- **Job links:** a pasted link is read under CareerAgent's own name and only
+  where the site allows it, and careers pages that moved are followed.
 - **AI and search:** a model, search or feed that fails is reported instead of
   looking like an empty result. A short cloud rate limit is waited out once
   ([#17](https://github.com/aaron-seq/CareerAgent/issues/17)).
@@ -75,5 +77,6 @@ release yet, so everything since the project started is under **Unreleased**.
 - Dependencies updated to releases that fix known vulnerabilities. One
   [Pillow advisory](requirements/locks/README.md#security-driven-compatibility-change)
   has no fixed release yet; the app does not use the affected module.
+- Streamlit no longer reports usage statistics to its own servers.
 - Pasted job links are logged without their query, fragment or credentials, and
   feed errors no longer repeat the request address.

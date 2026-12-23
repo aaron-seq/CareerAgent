@@ -405,7 +405,7 @@ def _job_with_facts(company=None, **facts):
     "facts,shown",
     [
         ({"salary_min": 90000, "salary_max": 110000}, "£90k–110k"),
-        ({"salary_min": None, "salary_max": 110000}, "£110k"),
+        ({"salary_min": None, "salary_max": 110000}, "up to £110k"),
     ],
 )
 def test_a_job_card_shows_the_whole_salary(temp_db, tmp_path, facts, shown):

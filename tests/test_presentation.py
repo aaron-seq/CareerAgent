@@ -39,9 +39,9 @@ from core.presentation import (
     "args,expected",
     [
         ((120000, 150000, "USD"), "$120k–150k"),
-        ((60000, None, "GBP"), "£60k"),
+        ((60000, None, "GBP"), "from £60k"),
         ((90000, 90000, "EUR"), "€90k"),
-        ((85500, None, "USD"), "$85,500"),
+        ((85500, None, "USD"), "from $85,500"),
         ((100000, 120000, None), "100k–120k"),
         ((None, None, "USD"), None),
     ],
@@ -51,7 +51,9 @@ def test_format_salary(args, expected):
 
 
 def test_format_salary_handles_unknown_currency_code():
-    assert format_salary(50000, None, "SEK") == "SEK 50k"
+    assert format_salary(50000, 50000, "SEK") == "SEK 50k"
+    assert format_salary(50000, None, "SEK") == "from SEK 50k"
+    assert format_salary(None, 50000, "SEK") == "up to SEK 50k"
 
 
 @pytest.mark.parametrize(
