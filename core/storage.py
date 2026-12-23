@@ -167,6 +167,8 @@ class LocalStorage:
                         entries[arcname] = content
                         continue
                     stored = json.loads(content)
+                    if isinstance(stored, dict) and "refresh_token" in stored:
+                        continue  # a sign-in token, if GMAIL_TOKEN_PATH points here
                     data = decrypt_payload(stored)
                 except InvalidToken as error:
                     undecryptable = error
