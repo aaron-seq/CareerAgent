@@ -19,6 +19,11 @@
    browser extension to fill the application, then review and submit yourself.
    **Export & Logs** downloads a readable ZIP of local artifacts and selected database records. See [export limits](OPERATIONS.md#backups-and-exports).
 
+Adding the same job with the same CV again shows the existing application ID
+and status. This also applies when no CV is selected. A rejected or withdrawn
+application stays closed. If older records include both a closed application
+and an active one, the active one takes priority.
+
 Each imported job shows its source and original posting link. SmartRecruiters
 imports follow later pages automatically, up to 250 jobs and 20 list pages by
 default. A partial-import notice identifies where to continue with the Pipeline

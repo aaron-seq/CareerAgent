@@ -74,15 +74,17 @@ def test_duplicate_application_blocked(session):
         svc.create_application(dup_job)
 
 
-def test_duplicate_allowed_after_withdrawn(session):
+def test_duplicate_reports_withdrawn_application(session):
     job = _job(session)
     svc = TrackingService(session)
     app = svc.create_application(job)
     svc.transition(app, ApplicationStatus.WITHDRAWN)
     session.commit()
     dup_job = _job(session, sid="2")
-    again = svc.create_application(dup_job)  # no longer active -> allowed
-    assert again.status == ApplicationStatus.SAVED
+    with pytest.raises(DuplicateApplicationError) as caught:
+        svc.create_application(dup_job)
+    assert caught.value.application_id == app.id
+    assert caught.value.status == ApplicationStatus.WITHDRAWN
 
 
 def test_blacklist_blocks_application(session):

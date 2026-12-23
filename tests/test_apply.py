@@ -453,3 +453,45 @@ def test_eligibility_export_preserves_candidate_country_not_location():
     assert AUTHORIZATION_COUNTRY_KEY not in build_answers(candidate)
     candidate.work_authorization.country = "   "
     assert AUTHORIZATION_COUNTRY_KEY not in build_answers(candidate)
+
+
+@pytest.mark.parametrize("saved_cv", [False, True])
+@pytest.mark.parametrize(
+    "status", ["saved", "applied", "withdrawn", "rejected", "offer"]
+)
+def test_repeat_add_reports_existing_application(temp_db, saved_cv, status):
+    job_id = _job()
+    cv_id = facade.persist_cv(CV) if saved_cv else None
+    app_id = facade.add_to_pipeline(job_id, cv_id)["application_id"]
+    steps = {
+        "saved": [],
+        "withdrawn": ["withdrawn"],
+        "applied": ["applied"],
+        "rejected": ["applied", "rejected"],
+        "offer": ["applied", "screening", "interview", "offer"],
+    }
+    for step in steps[status]:
+        assert facade.advance_application(app_id, step)["ok"]
+    for _ in range(2):
+        result = facade.add_to_pipeline(job_id, cv_id)
+        assert not result["ok"]
+        assert result["application_id"] == app_id
+        assert result["status"] == status
+    assert len(facade.pipeline_board()[status]) == 1
+
+
+def test_legacy_closed_row_does_not_hide_active_application(temp_db):
+    from core.db.repository import ApplicationRepository, JobRepository
+
+    job_id = _job()
+    closed = facade.add_to_pipeline(job_id)["application_id"]
+    facade.advance_application(closed, "withdrawn")
+    with facade.get_session() as session:
+        job = JobRepository(session).get(job_id)
+        assert job is not None
+        active = ApplicationRepository(session).create(job).id
+    assert facade.add_to_pipeline(job_id)["application_id"] == active
+    first = facade.mark_applied(job_id)
+    assert first["application_id"] == active and first["changed"]
+    assert facade.mark_applied(job_id) == {**first, "changed": False}
+    assert facade.pipeline_board()["withdrawn"][0]["application_id"] == closed

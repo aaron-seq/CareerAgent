@@ -5,7 +5,7 @@ A small state machine over :class:`ApplicationStatus` with:
 
 * validated kanban transitions (saved -> applied -> screening -> ...),
 * follow-up reminders (a due date set on "applied", queryable later),
-* duplicate-application prevention (same job dedup key + CV, still active),
+* duplicate-application prevention (same job dedup key + CV, including closed rows),
 * a company blacklist that blocks new applications.
 
 All persistence goes through the repositories from Phase 1.
@@ -45,7 +45,7 @@ _ALLOWED: dict[ApplicationStatus, set[ApplicationStatus]] = {
     ApplicationStatus.WITHDRAWN: set(),
 }
 
-# Statuses that count as "actively in the pipeline" for dedup purposes.
+# Statuses that count as "actively in the pipeline" for reminder purposes.
 _ACTIVE = {
     ApplicationStatus.SAVED,
     ApplicationStatus.APPLIED,
@@ -77,7 +77,13 @@ class InvalidTransition(Exception):
 
 
 class DuplicateApplicationError(Exception):
-    pass
+    def __init__(self, existing: ApplicationRow) -> None:
+        self.application_id = existing.id
+        self.status = existing.status
+        super().__init__(
+            f"Application #{self.application_id} already exists "
+            f"for this job and CV ({self.status.value})."
+        )
 
 
 class BlacklistedCompanyError(Exception):
@@ -117,11 +123,8 @@ class TrackingService:
         if self.is_blacklisted(job.company_name):
             raise BlacklistedCompanyError(job.company_name)
         existing = self.apps.get_by_dedup(job.dedup_key, cv_profile_id)
-        if existing is not None and existing.status in _ACTIVE:
-            raise DuplicateApplicationError(
-                f"Already tracking an active application for '{job.title}' "
-                f"at '{job.company_name}'."
-            )
+        if existing is not None:
+            raise DuplicateApplicationError(existing)
         return self.apps.create(job, cv_profile_id=cv_profile_id)
 
     def transition(

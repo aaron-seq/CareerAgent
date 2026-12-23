@@ -652,7 +652,12 @@ def add_to_pipeline(job_id: int, cv_profile_id: int | None = None) -> dict[str, 
             app = TrackingService(session).create_application(job, cv_profile_id)
             return {"ok": True, "application_id": app.id, "status": app.status.value}
         except DuplicateApplicationError as exc:
-            return {"ok": False, "error": f"duplicate: {exc}"}
+            return {
+                "ok": False,
+                "error": f"duplicate: {exc}",
+                "application_id": exc.application_id,
+                "status": exc.status.value,
+            }
         except BlacklistedCompanyError as exc:
             return {"ok": False, "error": f"blacklisted: {exc}"}
 
