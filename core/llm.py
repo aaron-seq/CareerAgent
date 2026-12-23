@@ -17,6 +17,10 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 
 
+class LLMError(Exception):
+    """The model or its provider failed; the message says what to do about it."""
+
+
 class LocalLLMClient:
     """Client for interacting with Ollama local LLM"""
 
@@ -87,11 +91,11 @@ class LocalLLMClient:
                 raise Exception(f"Ollama API error: {response.status_code}")
 
         except requests.exceptions.Timeout:
-            raise Exception(
+            raise LLMError(
                 "LLM request timed out. Try a smaller model or reduce prompt size."
             )
         except Exception as e:
-            raise Exception(f"LLM generation failed: {str(e)}")
+            raise LLMError(f"LLM generation failed: {str(e)}")
 
     def generate_json(
         self, prompt: str, temperature: float = 0.3, max_retries: int = 2
@@ -139,7 +143,7 @@ class LocalLLMClient:
                     )
                     continue
             except Exception as e:
-                raise Exception(f"LLM JSON generation failed: {str(e)}")
+                raise LLMError(f"LLM JSON generation failed: {str(e)}")
 
         raise Exception(f"Failed to parse JSON after {max_retries} attempts.")
 
@@ -361,8 +365,8 @@ class CloudLLMClient(LocalLLMClient):
             )
 
         except requests.exceptions.Timeout:
-            raise Exception(
+            raise LLMError(
                 "LLM request timed out. Try a smaller model or reduce prompt size."
             )
         except Exception as e:
-            raise Exception(f"LLM generation failed: {str(e)}")
+            raise LLMError(f"LLM generation failed: {str(e)}")

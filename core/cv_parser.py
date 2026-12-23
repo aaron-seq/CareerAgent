@@ -11,7 +11,7 @@ from typing import List, Optional
 import pdfplumber
 from pypdf import PdfReader
 
-from .llm import LocalLLMClient
+from .llm import LLMError, LocalLLMClient
 from .models import CVProfile
 from .prompts import CV_PARSE_PROMPT
 
@@ -87,6 +87,8 @@ class CVParser:
                 raise ValueError("The model returned no candidate profile fields.")
             return profile
 
+        except LLMError as e:
+            raise ValueError(f"CV parsing failed: {e}") from e
         except Exception as e:
             raise ValueError(
                 "CV parsing failed. Check the selected model and connection, then retry."

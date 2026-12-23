@@ -11,7 +11,7 @@ import requests
 from bs4 import BeautifulSoup
 from duckduckgo_search import DDGS
 
-from .llm import LocalLLMClient
+from .llm import LLMError, LocalLLMClient
 from .logging_config import safe_url
 from .models import JobPosting, SearchQuery
 from .prompts import JOB_PARSE_PROMPT
@@ -140,7 +140,11 @@ class JobFinder:
         return "Unknown Company"
 
     def fetch_job_details(self, job_url: str) -> Optional[JobPosting]:
-        """Fetch and parse full job posting from URL"""
+        """Fetch and parse full job posting from URL.
+
+        Returns None when the page cannot be fetched or yields no posting, and
+        raises LLMError when the model or its provider failed.
+        """
         try:
             # Fetch page content
             headers = {
@@ -170,6 +174,8 @@ class JobFinder:
 
             return JobPosting(**job_data)
 
+        except LLMError:
+            raise  # the page was read; the message says how to fix the provider
         except Exception as e:
             # No exc_info: HTTP library errors embed the full URL, query included.
             logger.warning(

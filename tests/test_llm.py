@@ -5,9 +5,10 @@ import logging
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
 from requests.structures import CaseInsensitiveDict
 
-from core.llm import CloudLLMClient, LocalLLMClient
+from core.llm import CloudLLMClient, LLMError, LocalLLMClient
 
 
 def test_ollama_uses_deployment_configuration(monkeypatch):
@@ -101,6 +102,26 @@ class TestCloudLLMClient:
             ),
         )
         assert CloudLLMClient(api_key="k").generate_json("p") == {"ok": True}
+
+
+@pytest.mark.parametrize(
+    "client", [LocalLLMClient(), CloudLLMClient(api_key="k")], ids=["local", "cloud"]
+)
+@pytest.mark.parametrize(
+    "outcome, message",
+    [
+        ({"return_value": Mock(status_code=404, text="", headers={})}, "Model '"),
+        ({"side_effect": requests.exceptions.Timeout()}, "timed out"),
+        ({"side_effect": requests.exceptions.ConnectionError("refused")}, "refused"),
+    ],
+    ids=["missing-model", "timeout", "unreachable"],
+)
+@patch("core.llm.requests.get", side_effect=OSError("no network"))
+def test_provider_failures_have_their_own_type(_get, client, outcome, message):
+    """Callers must be able to tell "fix your provider" from "bad page"."""
+    with patch("core.llm.requests.post", **outcome):
+        with pytest.raises(LLMError, match=message):
+            client.generate_json("prompt")
 
 
 def _completion(content='{"ok": true}'):

@@ -9,7 +9,10 @@ profile URL from the candidate's name. Fabricated credentials are a hard no
 
 from unittest.mock import MagicMock, Mock, patch
 
+import pytest
+
 from core.cv_parser import CVParser
+from core.llm import LLMError
 
 
 def _llm_returning(payload):
@@ -74,6 +77,14 @@ class TestHyperlinkRecovery:
     def test_link_extraction_failure_is_non_fatal(self, mock_open):
         """A PDF with no annotation layer still parses, just without links"""
         assert CVParser(Mock())._extract_hyperlinks_from_pdf("cv.pdf") == []
+
+
+class TestProviderErrors:
+    def test_actionable_provider_message_is_kept(self):
+        llm = Mock()
+        llm.generate_json.side_effect = LLMError("Free-tier rate limit hit. Wait.")
+        with pytest.raises(ValueError, match="CV parsing failed: Free-tier rate limit"):
+            CVParser(llm).parse_text("Synthetic candidate profile. " * 10)
 
 
 class TestPromptGuardrails:
