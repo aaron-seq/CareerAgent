@@ -48,7 +48,7 @@ html, body, [class*="css"] {
 }
 
 [data-testid="stMain"] [data-testid="stMainBlockContainer"] {
-    padding-top: 2rem;
+    padding-top: 4rem;
     padding-bottom: 4rem;
     max-width: 1180px;
 }
@@ -460,7 +460,7 @@ a:hover { color: #FF8524; }
 
 @media (max-width: 768px) {
     [data-testid="stMain"] [data-testid="stMainBlockContainer"] {
-        padding: 1.25rem 1rem 3rem;
+        padding: 4rem 1rem 3rem;
     }
     [data-testid="stMain"] [data-testid="stHeading"] h1 { font-size: 1.6rem; }
     [data-testid="stMain"] [data-testid="stHeading"] h2 { font-size: 1.15rem; }

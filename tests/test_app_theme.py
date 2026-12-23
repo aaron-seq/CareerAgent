@@ -49,3 +49,12 @@ def test_button_labels_wrap_instead_of_being_cut():
     """The board columns are too narrow for "Move to Screening" on one line."""
     rule = CSS[CSS.index(".stButton > button p {") :].split("}")[0]
     assert "white-space: normal" in rule
+
+
+def test_page_content_starts_below_the_header_bar():
+    """The bar is 3.75rem high and covers what is above that, such as a message."""
+    rules = re.findall(
+        r"stMainBlockContainer\"\] \{\s+padding(?:-top)?: ([\d.]+)rem", CSS
+    )
+    assert len(rules) == 2  # any width, and phones
+    assert min(map(float, rules)) >= 3.75
