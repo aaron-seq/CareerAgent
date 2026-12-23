@@ -429,3 +429,9 @@ def test_a_job_card_warns_about_each_risk(temp_db, tmp_path):
     assert len([w for w in warnings if "ghost job" in w]) == 1
     assert len([w for w in warnings if "layoffs" in w]) == 1
     assert not any("layoffs" in item.value for item in app.caption)
+
+
+def test_no_follow_ups_due_is_a_note_not_a_success(temp_db, tmp_path):
+    app = _app(tmp_path)
+    assert any("No follow-ups due" in item.value for item in app.caption)
+    assert not any("No follow-ups due" in item.value for item in app.success)

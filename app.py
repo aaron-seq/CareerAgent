@@ -3006,7 +3006,7 @@ def _render_followups():
         return
 
     if not due:
-        st.success(
+        st.caption(
             "No follow-ups due. Applications you mark **Applied** get a "
             "reminder here after a week."
         )
@@ -3275,8 +3275,7 @@ def page_pipeline():
     """Pipeline screen - API-first ingestion, scored matches, and tracking."""
     st.title("Pipeline")
     st.markdown(
-        "Pull jobs directly from company ATS APIs, see explainable match "
-        "scores against your CV, and track applications through the funnel."
+        "See how well each job fits your CV, prepare applications and track them."
     )
 
     st.subheader("Follow-ups")
