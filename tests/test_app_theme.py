@@ -58,3 +58,8 @@ def test_page_content_starts_below_the_header_bar():
     )
     assert len(rules) == 2  # any width, and phones
     assert min(map(float, rules)) >= 3.75
+
+
+def test_the_first_start_asks_no_questions():
+    """On a desktop Streamlit would wait in the terminal for an email address."""
+    assert CONFIG["server"]["showEmailPrompt"] is False

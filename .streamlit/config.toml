@@ -11,6 +11,8 @@ font="sans serif"
 [server]
 # There is no login, so only this computer may connect. Docker overrides this.
 address="localhost"
+# Streamlit would otherwise wait in the terminal for an email address.
+showEmailPrompt=false
 
 [browser]
 # Streamlit would otherwise report usage to its own servers.
