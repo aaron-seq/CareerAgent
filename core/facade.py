@@ -1215,6 +1215,8 @@ def mark_applied(job_id: int, cv_profile_id: int | None = None) -> dict[str, Any
     the follow-up reminder). A further-along status is left alone
     (``changed: False``); a closed (rejected/withdrawn) one is reported.
     """
+    from .db.tables import ApplicationRow
+
     init_persistence()
     with get_session() as session:
         job = JobRepository(session).get(job_id)
@@ -1227,6 +1229,9 @@ def mark_applied(job_id: int, cv_profile_id: int | None = None) -> dict[str, Any
                 app = tracker.create_application(job, cv_profile_id)
             except BlacklistedCompanyError as exc:
                 return {"ok": False, "error": f"blacklisted: {exc}"}
+            except DuplicateApplicationError as exc:  # added by another session
+                app = session.get(ApplicationRow, exc.application_id)
+                assert app is not None
         if app.status in (ApplicationStatus.REJECTED, ApplicationStatus.WITHDRAWN):
             return {
                 "ok": False,

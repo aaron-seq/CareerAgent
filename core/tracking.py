@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from sqlalchemy.exc import IntegrityError
+
 from .db.repository import ApplicationRepository, CompanyRepository
 from .db.tables import ApplicationRow, ApplicationStatus, JobPostingRow
 from .normalize import ensure_utc, normalize_company_name, utc_now
@@ -55,11 +57,10 @@ _ACTIVE = {
 }
 
 # Statuses where a "follow up with the employer" reminder no longer makes
-# sense. REJECTED/WITHDRAWN are terminal; OFFER is still _ACTIVE (it blocks a
-# duplicate application) but the candidate is no longer chasing a reply --
-# the ball is in their court. SCREENING/INTERVIEW deliberately keep their
-# reminder: a candidate waiting on next steps after a screen or interview
-# should still be nudged to follow up.
+# sense. REJECTED/WITHDRAWN are terminal; OFFER is still _ACTIVE but the
+# candidate is no longer chasing a reply -- the ball is in their court.
+# SCREENING/INTERVIEW deliberately keep their reminder: a candidate waiting on
+# next steps after a screen or interview should still be nudged to follow up.
 _NO_FOLLOW_UP = {
     ApplicationStatus.OFFER,
     ApplicationStatus.REJECTED,
@@ -125,7 +126,15 @@ class TrackingService:
         existing = self.apps.get_by_dedup(job.dedup_key, cv_profile_id)
         if existing is not None:
             raise DuplicateApplicationError(existing)
-        return self.apps.create(job, cv_profile_id=cv_profile_id)
+        try:
+            with self.session.begin_nested():
+                return self.apps.create(job, cv_profile_id=cv_profile_id)
+        except IntegrityError:
+            # Another session added it between the lookup and the insert.
+            existing = self.apps.get_by_dedup(job.dedup_key, cv_profile_id)
+            if existing is None:
+                raise
+            raise DuplicateApplicationError(existing) from None
 
     def transition(
         self, app: ApplicationRow, new_status: ApplicationStatus
