@@ -298,3 +298,68 @@ test('unsafe eligibility questions are flagged without selecting an answer', () 
     assert.match(select.style.outline, /#f59e0b/);
   }
 });
+
+test('a selected real option with an empty value is never overwritten (#66)', () => {
+  const pick = (options, selectedIndex = 0, extra = {}) =>
+    new FakeEl('select', {}, {
+      label: 'Are you authorized to work in the UK?',
+      props: { options, selectedIndex, ...extra },
+    });
+  const yes = { textContent: 'Yes', value: 'yes' };
+  const no = { textContent: 'No', value: 'no' };
+  for (const text of ['No', 'Prefer not to say', 'Not sure']) {
+    const first = pick([{ textContent: text, value: '' }, yes]);
+    const later = pick([{ textContent: 'Select...', value: '' }, yes, { textContent: text, value: '' }], 2);
+    const result = load([first, later])(PROFILE);
+    assert.equal(first.selectedIndex, 0, text);
+    assert.equal(later.selectedIndex, 2, text);
+    assert.deepEqual([...first.events, ...later.events], [], text);
+    assert.equal(result.answered, 0);
+    assert.deepEqual([...result.needsYou], []);
+  }
+  for (const text of ['Select...', 'Please choose', '--', 'Choose an option', '']) {
+    const empty = pick([{ textContent: text, value: '' }, no, yes]);
+    assert.equal(load([empty])(PROFILE).answered, 1, text);
+    assert.equal(empty.selectedIndex, 2, text);
+  }
+  // A visible `label` attribute is what the person reads.
+  const labelled = pick([{ textContent: '', label: 'No', value: '' }, yes]);
+  load([labelled])(PROFILE);
+  assert.equal(labelled.selectedIndex, 0);
+});
+
+test('an empty first option in an unknown language is flagged, not overwritten', () => {
+  const select = new FakeEl('select', {}, {
+    label: 'Are you authorized to work in the UK?',
+    props: {
+      selectedIndex: 0,
+      options: [{ textContent: 'Bitte wählen', value: '' }, { textContent: 'Yes', value: 'yes' }],
+    },
+  });
+  const result = load([select])(PROFILE);
+  assert.equal(select.selectedIndex, 0);
+  assert.equal(result.needsYou.length, 1);
+});
+
+test('an option the person cannot pick is never picked for them', () => {
+  const select = new FakeEl('select', {}, {
+    label: 'Are you authorized to work in the UK?',
+    props: {
+      selectedIndex: 0,
+      options: [{ textContent: 'Select...', value: '' }, { textContent: 'Yes', value: 'yes', disabled: true }],
+    },
+  });
+  const result = load([select])(PROFILE);
+  assert.equal(select.selectedIndex, 0);
+  assert.equal(result.needsYou.length, 1);
+  const locked = ['Yes', 'No'].map(
+    (value) =>
+      new FakeEl('input', { type: 'radio', name: 'auth', value }, {
+        label: value,
+        fieldset: fieldset('Are you authorized to work in the UK?'),
+        props: { checked: value === 'No', disabled: value === 'No' },
+      })
+  );
+  load(locked)(PROFILE);
+  assert.equal(locked[0].checked, false);
+});

@@ -295,3 +295,55 @@ test('secondary salary descriptions cannot hide conflicting units or numeric-onl
     assert.equal(answerFor({ label: 'Expected salary', ...extra }, hourly).value, 'USD 42.75 per hour');
   }
 });
+
+test('two options with the wanted polarity are a different question', () => {
+  const options = ['Yes, with sponsorship', 'Yes, without sponsorship', 'No'];
+  assert.equal(matchOptionForBoolean(options, true), -1);
+  assert.equal(matchOptionForBoolean(options, false), 2);
+  assert.equal(matchOptionForBoolean(['Yes', 'No', 'No answer'], false), 1);
+  assert.equal(matchOptionForBoolean(['Yes', 'I do not wish to answer'], false), -1);
+  assert.equal(matchOptionForBoolean(['I am authorized', 'I am not sure'], false), -1);
+});
+
+// --- Placeholder or answer? The text decides, not value="" (#66) ---
+
+const { isPlaceholderOption } = require('../src/field_mapping.js');
+
+test('select prompts are placeholders whatever their value', () => {
+  for (const text of [
+    '', '   ', '--', '—', '...', '- - -',
+    'Select', 'Select...', '-- Select --', 'Please select', 'Please choose', 'Choose an option',
+    'Select one', 'Select an answer', 'Select your gender', 'Pick one', 'None selected', 'Yes / No',
+  ]) {
+    assert.equal(isPlaceholderOption({ text, value: '' }), true, text);
+    assert.equal(isPlaceholderOption({ text, value: '0' }), true, text);
+  }
+});
+
+test('a real choice stays a choice when its value is empty', () => {
+  for (const text of [
+    'No', 'Yes', 'Prefer not to say', 'None', 'N/A', 'Other', 'Female', '0',
+    'Choose not to disclose', 'No answer', 'Bitte wählen',
+  ]) {
+    assert.equal(isPlaceholderOption({ text, value: '', first: true }), false, text);
+  }
+  // Not even markup that looks like a placeholder outranks an explicit answer.
+  for (const text of ['No', 'Yes', 'Prefer not to say', 'Decline to self-identify']) {
+    assert.equal(
+      isPlaceholderOption({ text, value: '', first: true, disabled: true, hidden: true }),
+      false,
+      text
+    );
+  }
+});
+
+test('a foreign-language prompt is recognised by structure only', () => {
+  const text = 'Bitte wählen';
+  // A disabled option cannot be something the person picked.
+  assert.equal(isPlaceholderOption({ text, value: '', first: true, disabled: true }), true);
+  assert.equal(isPlaceholderOption({ text, value: '0', first: true, disabled: true, hidden: true }), true);
+  assert.equal(isPlaceholderOption({ text, value: '0', first: true, disabled: true }), false);
+  assert.equal(isPlaceholderOption({ text, value: '', first: false, disabled: true }), false);
+  // ...or because the first option only repeats the label.
+  assert.equal(isPlaceholderOption({ text: 'Geschlecht', value: '', first: true, question: 'Geschlecht *' }), true);
+});

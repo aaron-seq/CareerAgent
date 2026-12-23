@@ -409,19 +409,29 @@ function startsWithPhrase(text, phrase) {
   return text === phrase || text.startsWith(phrase + ' ');
 }
 
+// Declining or not knowing is an answer, but it is neither yes nor no.
+const NON_COMMITTAL =
+  /\b(?:not sure|unsure|don t know|do not know|prefer not|choose not|decline|not (?:wish|want|specified|to (?:say|answer|disclose)))\b/;
+
 /** 'yes' | 'no' | null for one option's text. Negatives are checked first. */
 function optionPolarity(text) {
   const t = normalizeForFuzzy(text);
-  if (!t) return null;
+  if (!t || NON_COMMITTAL.test(t)) return null;
   if (NO_PREFIXES.some((p) => startsWithPhrase(t, p))) return 'no';
   if (YES_PREFIXES.some((p) => startsWithPhrase(t, p))) return 'yes';
   return null;
 }
 
-/** Index of the option meaning yes/no, or -1 (then the human answers). */
+/**
+ * Index of the option meaning yes/no, or -1 (then the human answers). Several
+ * candidates ("Yes, with sponsorship" / "Yes, without") ask something more.
+ */
 function matchOptionForBoolean(optionTexts, value) {
   const wanted = value ? 'yes' : 'no';
-  return optionTexts.findIndex((text) => optionPolarity(text) === wanted);
+  const plain = optionTexts.findIndex((text) => normalizeForFuzzy(text) === wanted);
+  if (plain >= 0) return plain;
+  const matches = optionTexts.map((text) => optionPolarity(text) === wanted);
+  return matches.indexOf(true) === matches.lastIndexOf(true) ? matches.indexOf(true) : -1;
 }
 
 /** Index of the option equal to a text answer (exact, normalized), or -1. */
@@ -429,6 +439,25 @@ function matchOptionForText(optionTexts, value) {
   const wanted = normalizeForFuzzy(value);
   if (!wanted) return -1;
   return optionTexts.findIndex((text) => normalizeForFuzzy(text) === wanted);
+}
+
+/**
+ * Is this <option> a prompt ("Select...") rather than an answer? `value=""` does
+ * not decide it: forms also ship a real "No" with an empty value. When in doubt
+ * it is an answer, because overwriting a choice is worse than leaving a blank.
+ * @param {{text: string, value: string, first: boolean, disabled: boolean, hidden: boolean,
+ *   question: string}} option - `question` is the label of the select itself
+ */
+function isPlaceholderOption({ text, value, first, disabled, hidden, question }) {
+  const t = normalizeForFuzzy(text);
+  if (!t) return true; // blank or punctuation only, e.g. "--"
+  if (/^(?:none|nothing|not|no option) (?:selected|chosen)$|^no selection$|^yes (?:or )?no$/.test(t)) return true;
+  if (NON_COMMITTAL.test(t) || optionPolarity(t)) return false;
+  if (/^(?:please )?(?:select|choose|pick)\b/.test(t)) return true;
+  // Any other wording, in any language, only by structure: the select's own label
+  // repeated, or a disabled option, which the person cannot have picked.
+  if (first && value === '' && t === normalizeForFuzzy(question)) return true;
+  return Boolean(first && disabled && (hidden || value === ''));
 }
 
 // ---------------------------------------------------------------------------
@@ -493,6 +522,7 @@ const api = {
   classifyField,
   matchOptionForBoolean,
   matchOptionForText,
+  isPlaceholderOption,
   isResumeField,
   validateResume,
   decodeResume,

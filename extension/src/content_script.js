@@ -121,11 +121,25 @@ function fillTextLike(el, result) {
   result.answered += 1;
 }
 
+function isPlaceholder(option, select, assumeDisabled = false) {
+  return CareerAgentFieldMapping.isPlaceholderOption({
+    text: option.label || option.textContent || '',
+    value: option.value,
+    first: option === select.options[0],
+    disabled: assumeDisabled || Boolean(option.disabled),
+    hidden: Boolean(option.hidden),
+    question: option.value === '' ? describeField(select).label : '',
+  });
+}
+
 function fillSelect(el, result) {
   const field = describeField(el);
   if (!CareerAgentFieldMapping.mapFieldToQuestion(field)) return;
   const answer = CareerAgentFieldMapping.answerFor(field, profileRef);
-  const texts = Array.from(el.options || []).map((o) => o.textContent || o.value || '');
+  // Prompts and disabled options are not answers a person could give.
+  const texts = Array.from(el.options || []).map((o) =>
+    o.disabled || isPlaceholder(o, el) ? '' : o.label || o.textContent || ''
+  );
   let index = -1;
   if (answer) {
     index =
@@ -212,27 +226,31 @@ function fillOnce(profile) {
 
   document.querySelectorAll('select').forEach((el) => {
     if (el.disabled || !isVisibleControl(el)) return;
-    const selected = (el.options || [])[el.selectedIndex];
+    const options = Array.from(el.options || []);
+    const selected = el.multiple ? options.filter((o) => o.selected) : [options[el.selectedIndex]];
     // A real first option is still an answer. Fill only an absent selection
     // or an explicit non-answer placeholder, never an existing choice.
-    if (selected) {
-      const text = (selected.textContent || '').trim();
-      const placeholder = selected.value === '' || /^(?:please )?(?:select|choose)(?:\.\.\.| (?:an? )?(?:option|answer)| one)?[.!]?$/i.test(text);
-      if (!placeholder) return;
+    const choice = selected.find((o) => o && !isPlaceholder(o, el));
+    if (!choice) {
+      fillSelect(el, result);
+    } else if (choice.value === '' && isPlaceholder(choice, el, true)) {
+      // An empty first option in wording we cannot read ("Bitte wählen"): never
+      // overwrite it, but let the person check it.
+      const field = describeField(el);
+      if (CareerAgentFieldMapping.mapFieldToQuestion(field)) flagForHuman(el, field, result);
     }
-    fillSelect(el, result);
   });
 
   const groups = new Map();
   document.querySelectorAll('input[type=radio]').forEach((el) => {
     const name = el.getAttribute('name');
-    if (!name || el.disabled) return;
+    if (!name) return;
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(el);
   });
   groups.forEach((radios) => {
     if (radios.some((r) => r.checked)) return; // already answered
-    const visible = radios.filter(isVisibleControl);
+    const visible = radios.filter((r) => !r.disabled && isVisibleControl(r));
     if (visible.length) fillRadioGroup(visible, result);
   });
 
