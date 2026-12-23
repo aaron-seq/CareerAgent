@@ -62,17 +62,17 @@ def run_migrations_online() -> None:
         return
     engine = create_engine(database_url(), poolclass=pool.NullPool)
     with engine.connect() as connection:
-        # A SQLite file from an older app has tables but no recorded revision;
-        # without one, ``upgrade`` would try to create them again.
-        running = getattr(config.cmd_opts, "cmd", None)
-        if (
-            engine.dialect.name == "sqlite"
-            and running
-            and running[0].__name__ == ("upgrade")
-        ):
-            record_missing_revision(connection)
-        connection.commit()
+        if engine.dialect.name == "sqlite":
+            # All or nothing, as in the app: the driver would commit every table
+            # change, and an interrupted upgrade could then never be repeated.
+            connection.exec_driver_sql("BEGIN")
+            # A file from an older app has tables but no recorded revision;
+            # without one, ``upgrade`` would try to create them again.
+            running = getattr(config.cmd_opts, "cmd", None)
+            if running and running[0].__name__ == "upgrade":
+                record_missing_revision(connection)
         run_migrations(connection)
+        connection.commit()
 
 
 if context.is_offline_mode():

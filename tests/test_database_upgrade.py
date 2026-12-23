@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import create_engine
 
@@ -253,6 +255,31 @@ def test_failed_upgrade_leaves_the_original_usable(db, monkeypatch):
     assert _revision(db) == [(_head(),)]
 
 
+def test_failed_commit_is_reported_and_leaves_no_copy(db, monkeypatch):
+    """A disk can also fill up in the last step, when SQLite writes its pages."""
+    from sqlalchemy.engine import Connection
+    from sqlalchemy.exc import OperationalError
+
+    from core.db import upgrade
+
+    _old_database(db, "be8b1a8784fd")
+    before = _dump(db)
+    real = command.upgrade
+
+    def disk_full(_connection):
+        raise OperationalError("COMMIT", None, Exception("database or disk is full"))
+
+    def upgrade_then_fill_the_disk(cfg, revision):
+        real(cfg, revision)
+        monkeypatch.setattr(Connection, "commit", disk_full)
+
+    monkeypatch.setattr(command, "upgrade", upgrade_then_fill_the_disk)
+    with pytest.raises(upgrade.DatabaseUpgradeError, match="disk is full"):
+        facade.init_persistence()
+    assert _dump(db) == before
+    assert _backups(db) == []
+
+
 def test_backup_never_overwrites_an_earlier_one(db):
     _old_database(db, "cbb284f817e8")
     taken = db.with_name("careeragent.backup-cbb284f817e8.db")
@@ -337,6 +364,26 @@ def test_command_line_upgrades_an_app_created_database(db, revision):
     assert result.returncode == 0, result.stderr
     assert _revision(db) == [(_head(),)]
     assert _query(db, "SELECT id FROM application") == [(5,)]
+
+
+def test_interrupted_command_line_upgrade_changes_nothing(db):
+    """Otherwise a half-copied table makes every later upgrade fail."""
+    _old_database(db, "be8b1a8784fd", stamped=True)
+    before = _dump(db)
+
+    def interrupt(_connection, _cursor, statement, *_):
+        if statement.startswith("ALTER TABLE _alembic_tmp_job_posting"):
+            raise KeyboardInterrupt
+
+    event.listen(Engine, "before_cursor_execute", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            command.upgrade(_config(), "head")
+    finally:
+        event.remove(Engine, "before_cursor_execute", interrupt)
+    assert _dump(db) == before
+    facade.init_persistence()
+    assert _revision(db) == [(_head(),)]
 
 
 def test_command_line_explains_an_unrecognized_schema(db):

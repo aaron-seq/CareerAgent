@@ -198,6 +198,7 @@ def _upgrade(
         if _is_populated(connection):
             backup = _back_up(path, revision)
         command.upgrade(_config(connection), "head")
+        connection.commit()  # here, since a full disk may only show now
     except Exception as exc:
         if backup is not None:
             # The original is intact, and every retry would add another copy.
