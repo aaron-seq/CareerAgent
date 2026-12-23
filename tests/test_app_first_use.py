@@ -2,13 +2,19 @@
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 from core import facade
-from core.models import ContactCandidate, CVProfile, EmailDraft, JobPosting
+from core.models import (
+    ContactCandidate,
+    CVProfile,
+    EmailDraft,
+    JobPosting,
+    PersonalizationPlan,
+)
 from core.storage import LocalStorage
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
@@ -181,6 +187,7 @@ def test_an_email_can_be_written_checked_and_saved_without_ai(temp_db, tmp_path)
     [filename] = storage.list_email_drafts()
     assert storage.load_email_draft(filename).body == "Hello Alpha"
     assert not any(b.label == "Write it myself" for b in app.button)
+    assert _find(app, "button", "Regenerate").disabled  # nothing to rewrite from
 
 
 # -- Job boards ------------------------------------------------------------- #
@@ -398,7 +405,12 @@ def test_failed_generation_keeps_the_draft_and_hides_model_output(
         llm_client=LocalLLMClient(),
         cv_profile=CVProfile(name="S"),
         selected_jobs=[JOB],
-        current_draft=EmailDraft(subject="s", body="My own words", company="Alpha"),
+        current_draft=EmailDraft(
+            subject="s",
+            body="My own words",
+            company="Alpha",
+            personalization_plan=PersonalizationPlan(),
+        ),
     )
     for label in ("Generate Email", "Regenerate", "Draft cover letter"):
         _click(app, label)
@@ -423,3 +435,47 @@ def test_missing_sender_details_are_listed_by_label(temp_db, tmp_path, monkeypat
     [error] = [item.value for item in app.error]
     assert "Physical postal address" in error
     assert "ComplianceConfig" not in error and "postal_address" not in error
+
+
+def test_a_failed_model_names_the_models_to_choose_from(temp_db, tmp_path):
+    """The page was read; only the model failed, and it says what to do."""
+    from core.llm import CloudLLMClient
+
+    client = CloudLLMClient(api_key="synthetic-key")
+    page = Mock(status_code=200, content=b"<p>Engineer at Example</p>", text="")
+    models = Mock(
+        status_code=200, json=Mock(return_value={"data": [{"id": "model-now"}]})
+    )
+    app = _app(
+        tmp_path,
+        "discovery",
+        llm_client=client,
+        llm_provider="Groq (cloud, free tier)",
+    )
+    app.radio(key="discovery_mode").set_value("Paste Job URL").run()
+    _find(app, "text_input", "Job Post URL").set_value("https://jobs.example.test/1")
+    with (
+        patch("core.job_finder.requests.get", side_effect=[page, models]),
+        patch("core.llm.requests.post", return_value=Mock(status_code=404)),
+    ):
+        _click(app, "Fetch Job Details")
+    [error] = [item.value for item in app.error]
+    assert "Currently available: model-now." in error
+    assert "site could not be read" not in error and "failed:" not in error
+
+
+def test_an_unanswered_contact_search_is_explained(temp_db, tmp_path):
+    from core.llm import LocalLLMClient
+
+    refused = OSError("https://search.example.test/?q=private")
+    app = _app(tmp_path, "contacts", llm_client=LocalLLMClient(), selected_jobs=[JOB])
+    with (
+        patch("core.llm.requests.post", side_effect=OSError("no model")),
+        patch("core.contact_finder.DDGS") as search,
+        patch("core.contact_finder.time.sleep"),
+    ):
+        search.return_value.text.side_effect = refused
+        _click(app, "Search Contacts")
+    [error] = [item.value for item in app.error]
+    assert "The web search did not answer" in error and "manually" in error
+    assert "example.test" not in error and "OSError" not in error

@@ -3,16 +3,28 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
+import httpx
 import pytest
+import requests
 from pydantic import ValidationError
 
+from core import facade
 from core.candidate import CandidateProfile
+from core.cv_parser import CVParser
+from core.db import get_session
+from core.fetching import PoliteFetcher
+from core.ingestion import AdzunaSource, GreenhouseSource, IngestionService
+from core.llm import CloudLLMClient, LLMError, LocalLLMClient
+from core.models import EmailDraft, PersonalizationPlan
+from core.personalization import PersonalizationEngine
 from core.presentation import (
     GHOST_RISK_THRESHOLD,
     ai_problem,
     amount_text,
     application_details_problem,
+    cv_import_problem,
     discovery_problem,
     format_relative_date,
     format_salary,
@@ -236,9 +248,7 @@ def test_application_details_problem_covers_an_unlabelled_field():
         ("robots.txt disallows fetching this URL", "asks automated tools"),
         ("no JSON-LD JobPosting found on the page", "No job details"),
         ("workday has no public feed adapter; paste", "cannot be read automatically"),
-        ("greenhouse: Client error '404 Not Found' for url 'https://x'", "not found"),
         ("Adzuna needs ADZUNA_APP_ID and ADZUNA_APP_KEY in the", "free API key"),
-        ("remotive: Server error '503 Service Unavailable' for url", "try again"),
         ("[Errno -2] Name or service not known", "try again"),
         (None, "try again"),
     ],
@@ -248,6 +258,50 @@ def test_discovery_problem_replaces_technical_text(error, expected):
     assert expected in problem
     assert error is None or error not in problem
     assert "http" not in problem.lower()
+
+
+@pytest.mark.parametrize(
+    ("source", "status", "expected"),
+    [
+        (GreenhouseSource("acme", "Acme"), 404, "not found"),
+        (GreenhouseSource("acme", "Acme"), 403, "refuses automated"),
+        (GreenhouseSource("acme", "Acme"), 429, "Wait a few minutes"),
+        (GreenhouseSource("acme", "Acme"), 503, "try again"),
+        (AdzunaSource("id", "synthetic-key"), 401, "ADZUNA_APP_KEY"),
+        (AdzunaSource("id", "synthetic-key"), 403, "ADZUNA_APP_KEY"),
+        (AdzunaSource("id", "synthetic-key"), 429, "Wait a few minutes"),
+    ],
+)
+def test_discovery_problem_reads_the_status_the_feeds_report(
+    temp_db, source, status, expected
+):
+    """The error comes from the real service, so its wording cannot drift away."""
+    transport = httpx.MockTransport(lambda _: httpx.Response(status))
+    with get_session() as session, httpx.Client(transport=transport) as client:
+        [error] = IngestionService(session).ingest(source, client=client).errors
+    problem = discovery_problem(error)
+    assert expected in problem
+    assert "synthetic-key" not in problem and "HTTP" not in problem
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(404, "not found"), (403, "refuses automated"), (429, "Wait a few minutes")],
+)
+def test_discovery_problem_reads_the_status_of_a_careers_page(
+    temp_db, status, expected
+):
+    def answer(request):
+        return httpx.Response(404 if request.url.path == "/robots.txt" else status)
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        fetcher = PoliteFetcher(client=client, sleep=lambda _: None)
+        result = facade.discover_from_url(
+            "https://careers.example.com/x", fetcher=fetcher
+        )
+    [error] = result["errors"]
+    problem = discovery_problem(error)
+    assert expected in problem and "careers.example.com" not in problem
 
 
 @pytest.mark.parametrize("url", ["", "  ", "example.com/jobs", "ftp://x", "https://"])
@@ -260,20 +314,69 @@ def test_link_problem_accepts_web_links():
     assert link_problem(" HTTP://example.com ") is None
 
 
+def _cloud_failure(status):
+    answer = Mock(status_code=status, text="raw provider text", headers={})
+    models = Mock(
+        status_code=200, json=Mock(return_value={"data": [{"id": "model-now"}]})
+    )
+    return patch.multiple(
+        "core.llm.requests",
+        post=Mock(return_value=answer),
+        get=Mock(return_value=models),
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (401, "GROQ_API_KEY"),
+        (404, "Currently available: model-now."),
+        (429, "Wait for the quota window"),
+        (500, "Try again."),
+    ],
+)
+def test_ai_problem_keeps_the_facts_core_wrote_and_drops_the_rest(status, expected):
+    """Real errors, seen the way callers raise them: bare and wrapped."""
+    client = CloudLLMClient(api_key="synthetic-key", model="model-retired")
+    draft = EmailDraft(
+        subject="s", body="b", personalization_plan=PersonalizationPlan()
+    )
+    calls = [
+        lambda: client.generate_json("prompt"),
+        lambda: CVParser(client).parse_text("Synthetic CV text. " * 10),
+        lambda: PersonalizationEngine(client).regenerate_email_with_angle(
+            draft, "impact"
+        ),
+    ]
+    for call in calls:
+        with _cloud_failure(status), pytest.raises(Exception) as caught:
+            call()
+        problem = ai_problem(caught.value)
+        assert expected in problem
+        assert "raw provider text" not in problem and "failed:" not in problem
+
+
+def test_ai_problem_hides_connection_details():
+    refused = requests.ConnectionError("HTTPConnectionPool(host='localhost')")
+    with patch("core.llm.requests.post", side_effect=refused):
+        with pytest.raises(LLMError) as caught:
+            LocalLLMClient().generate_json("prompt")
+    problem = ai_problem(caught.value)
+    assert "HTTPConnectionPool" not in problem and "AI settings" in problem
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        ("Free-tier rate limit hit. Wait", "limit"),
-        ("LLM request timed out.", "too long"),
-        ("Model 'x' not found. Please run", "not available"),
-        ("API key rejected. Check", "GROQ_API_KEY"),
-        ("No API key. Set", "GROQ_API_KEY"),
-        ("Response validation failed: private CV text", "try again"),
+        (ValueError("CV text is too short or empty"), "scanned"),
+        (ValueError("Could not extract text from PDF."), "scanned"),
+        (ValueError("CV parsing failed. Check the selected model"), "Try again."),
+        (OSError("/private/tmp/careeragent-cv-1.pdf"), "Try again."),
     ],
 )
-def test_ai_problem_says_what_to_do_next(error, expected):
-    problem = ai_problem(Exception(error))
-    assert expected in problem and "private" not in problem
+def test_cv_import_problem_separates_the_file_from_the_model(error, expected):
+    problem = cv_import_problem(error)
+    assert expected in problem and "/private" not in problem
 
 
 @pytest.mark.parametrize(

@@ -14,10 +14,12 @@ Enrichment fields are tri-state (``None`` = unknown): only an explicit
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
+from .llm import LLMAdvice, LLMError
 from .normalize import ensure_utc, utc_now
 
 #: Ghost-risk score above which a posting is flagged (matches the Pipeline
@@ -237,34 +239,56 @@ def discovery_problem(error: Optional[str]) -> str:
             "Adzuna needs a free API key. Set ADZUNA_APP_ID and ADZUNA_APP_KEY in "
             "the .env file and restart the app, or choose another job board."
         )
-    if "404 not found" in text:
+    # "HTTP 404 from host" (feeds), "Client error '404 ..." or "429" (web pages)
+    found = re.search(r"(?:^|http |error ')([45]\d\d)\b", text)
+    status = found[1] if found else ""
+    if status in ("401", "403") and "adzuna" in text:
+        return (
+            "Adzuna did not accept your API key. Check ADZUNA_APP_ID and "
+            "ADZUNA_APP_KEY in the .env file, then restart the app."
+        )
+    if status in ("401", "403"):
+        return (
+            "This site refuses automated requests. Open it in your browser and use "
+            "Paste Job Description instead."
+        )
+    if status == "404":
         return "That page or job board was not found. Check the link or board name."
+    if status == "429":
+        return "The site limits how often it can be asked. Wait a few minutes, then try again."
     return (
         "The site could not be read. Check the link and your connection, then try "
         "again in a few minutes, or use Paste Job Description."
     )
 
 
+def _llm_failure(exc: Optional[BaseException]) -> Optional[LLMError]:
+    """The model failure behind ``exc``, which callers often wrap in their own."""
+    while exc is not None and not isinstance(exc, LLMError):
+        exc = exc.__cause__ or exc.__context__
+    return exc
+
+
 def ai_problem(exc: Exception) -> str:
     """Next step after a failed AI request; never repeats the model's output."""
-    text = str(exc).lower()
-    if "api key" in text:
+    failure = _llm_failure(exc)
+    if isinstance(failure, LLMAdvice):
+        return str(failure)
+    return (
+        "Try again. If it keeps failing, check the connection or choose another "
+        "model in AI settings."
+    )
+
+
+def cv_import_problem(exc: Exception) -> str:
+    """Next step after a CV import: another file, or another try at the model."""
+    text = str(exc)
+    if _llm_failure(exc) is None and ("too short" in text or "extract text" in text):
         return (
-            "Groq did not get a working API key. Set GROQ_API_KEY in the .env file "
-            "(free at https://console.groq.com/keys) and restart the app."
+            "It holds too little text; a scanned PDF is only an image. Paste the "
+            "text instead, or choose Build or edit a CV."
         )
-    if "rate limit" in text:
-        return (
-            "The free usage limit was reached. Wait a few minutes, or choose local "
-            "Ollama in AI settings."
-        )
-    if "timed out" in text:
-        return "The model took too long. Try again, or choose a smaller model."
-    if "not found" in text or "not available" in text:
-        return "The selected model is not available. Choose another in AI settings."
-    if "personalization plan" in text:
-        return "Only AI drafts can be regenerated. Choose Generate Email instead."
-    return "Check the connection in AI settings, then try again."
+    return ai_problem(exc)
 
 
 #: ``ComplianceConfig`` field -> its label on the outreach form.

@@ -18,7 +18,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from core import facade
-from core.contact_finder import ContactFinder
+from core.contact_finder import ContactFinder, SearchUnavailable
 from core.cv_parser import CVParser
 from core.job_finder import JobFinder
 
@@ -31,6 +31,7 @@ from core.personalization import PersonalizationEngine
 from core.presentation import (
     ai_problem,
     amount_text,
+    cv_import_problem,
     discovery_problem,
     link_problem,
     missing_sender_details,
@@ -577,6 +578,8 @@ def render_sidebar():
                             st.error(
                                 f"Ollama or the selected model is unavailable. Start Ollama and run `ollama pull {model}`."
                             )
+                    except ValueError as exc:  # no key; the message says where
+                        st.error(str(exc))
                     except Exception as exc:
                         _log_failure("Connecting AI", exc)
                         st.error(f"AI is not connected. {ai_problem(exc)}")
@@ -1512,12 +1515,7 @@ def page_onboarding():
                     except Exception as exc:
                         _log_failure("Importing a CV", exc)
                         progress_bar.empty()
-                        st.error(
-                            "Your CV could not be read. A scanned PDF has no text to "
-                            "read: paste the text instead, or choose Build or edit a "
-                            "CV. Otherwise check the connection in AI settings and "
-                            "try again."
-                        )
+                        st.error(f"Your CV was not imported. {cv_import_problem(exc)}")
             else:
                 st.warning("Please upload a CV or paste text")
 
@@ -1881,8 +1879,8 @@ def page_discovery():
                 except Exception as exc:
                     _log_failure("Searching the web", exc)
                     st.error(
-                        "The web search did not work. Check your connection and AI "
-                        "settings, or use a careers page link instead."
+                        "The web search did not work. Try again in a few minutes, or "
+                        "use a careers page link instead."
                     )
 
         # Display results
@@ -1922,17 +1920,20 @@ def page_discovery():
             if problem:
                 st.warning(problem)
                 return
+            failure = discovery_problem(None)
             with st.spinner("Fetching job details..."):
                 try:
                     finder = JobFinder(st.session_state.llm_client)
                     job = finder.fetch_job_details(job_url.strip())
                 except Exception as exc:
+                    # Page problems return None, so this is the model.
                     _log_failure("Reading a job page", exc)
+                    failure = f"The page was found, but not read. {ai_problem(exc)}"
                     job = None
             if job:
                 _select_job(job)
                 _rerun()
-            st.error(discovery_problem(None))
+            st.error(failure)
 
     else:  # Paste Job Description
         st.text_area(
@@ -2035,6 +2036,8 @@ def page_contacts():
                                     contacts,
                                 )
                             )
+                        except SearchUnavailable as exc:
+                            st.error(str(exc))
                         except Exception as exc:
                             _log_failure("Searching for contacts", exc)
                             st.error(f"The search did not work. {ai_problem(exc)}")
@@ -2472,7 +2475,14 @@ def page_draft_studio():
 
         with col_c:
             if st.session_state.current_draft:
-                if st.button("Regenerate", disabled=not llm_ready):
+                if st.button(
+                    "Regenerate",
+                    disabled=not (
+                        llm_ready
+                        and st.session_state.current_draft.personalization_plan
+                    ),
+                    help="Rewrites an AI draft from the chosen angle.",
+                ):
                     with st.spinner("Regenerating..."):
                         try:
                             engine = PersonalizationEngine(st.session_state.llm_client)

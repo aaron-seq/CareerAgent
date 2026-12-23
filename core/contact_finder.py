@@ -105,6 +105,10 @@ def merge_contacts(
     return contacts
 
 
+class SearchUnavailable(RuntimeError):
+    """No search was answered. The message is worded for the person searching."""
+
+
 class ContactFinder:
     """Find hiring managers and generate email permutations"""
 
@@ -118,7 +122,7 @@ class ContactFinder:
         """Search for potential contacts at company.
 
         An empty list means the search answered and named nobody; if no query
-        was answered at all, RuntimeError is raised instead.
+        was answered at all, SearchUnavailable is raised instead.
         """
 
         # Generate search queries using LLM
@@ -177,7 +181,7 @@ class ContactFinder:
                 break
 
         if not contacts and not answered:
-            raise RuntimeError(
+            raise SearchUnavailable(
                 "The web search did not answer, so nothing was checked. It may be "
                 "limiting requests: try again in a few minutes, or add a contact "
                 "manually."

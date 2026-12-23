@@ -18,7 +18,11 @@ logger = logging.getLogger(__name__)
 
 
 class LLMError(Exception):
-    """The model or its provider failed; the message says what to do about it."""
+    """The model or its provider failed. The message can hold technical detail."""
+
+
+class LLMAdvice(LLMError):
+    """A failure worded for the person using the app: show the message as it is."""
 
 
 class LocalLLMClient:
@@ -85,15 +89,17 @@ class LocalLLMClient:
                 return result.get("response", "").strip()
             else:
                 if response.status_code == 404:
-                    raise Exception(
+                    raise LLMAdvice(
                         f"Model '{self.model}' not found. Please run `ollama pull {self.model}` in terminal."
                     )
                 raise Exception(f"Ollama API error: {response.status_code}")
 
         except requests.exceptions.Timeout:
-            raise LLMError(
+            raise LLMAdvice(
                 "LLM request timed out. Try a smaller model or reduce prompt size."
             )
+        except LLMError:
+            raise
         except Exception as e:
             raise LLMError(f"LLM generation failed: {str(e)}")
 
@@ -142,6 +148,8 @@ class LocalLLMClient:
                         0.5  # Lower temperature for more deterministic output
                     )
                     continue
+            except LLMError:
+                raise
             except Exception as e:
                 raise LLMError(f"LLM JSON generation failed: {str(e)}")
 
@@ -348,15 +356,15 @@ class CloudLLMClient(LocalLLMClient):
                 result = response.json()
                 return result["choices"][0]["message"]["content"].strip()
             if response.status_code == 401:
-                raise Exception("API key rejected. Check GROQ_API_KEY in .env.")
+                raise LLMAdvice("API key rejected. Check GROQ_API_KEY in .env.")
             if response.status_code == 404:
-                raise Exception(
+                raise LLMAdvice(
                     f"Model '{self.model}' not available on this endpoint. "
                     "Cloud providers retire models; pick a current one."
                     + self._available_models_hint()
                 )
             if response.status_code == 429:
-                raise Exception(
+                raise LLMAdvice(
                     "Free-tier rate limit hit. Wait for the quota window to "
                     "reset, or switch to a local Ollama model."
                 )
@@ -365,8 +373,10 @@ class CloudLLMClient(LocalLLMClient):
             )
 
         except requests.exceptions.Timeout:
-            raise LLMError(
+            raise LLMAdvice(
                 "LLM request timed out. Try a smaller model or reduce prompt size."
             )
+        except LLMError:
+            raise
         except Exception as e:
             raise LLMError(f"LLM generation failed: {str(e)}")
