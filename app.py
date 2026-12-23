@@ -3600,8 +3600,27 @@ def _render_application_detail(board: dict, statuses: list):
                 )
 
 
+def _start_page_at_top() -> None:
+    """Scroll up after a page change; Streamlit keeps the old scroll position.
+
+    Otherwise a button low on one page opens the next one in the middle, past
+    the message that explains why it opened.
+    """
+    page = st.session_state.page
+    slot = st.sidebar.empty()  # in the page itself it would move the content
+    if st.session_state.get("drawn_page", page) != page:
+        # The page name makes each change a new element, so the script runs.
+        slot.html(
+            f"<script>/* {page} */ document.querySelector("
+            "'[data-testid=stMain]')?.scrollTo(0, 0)</script>",
+            unsafe_allow_javascript=True,
+        )
+    st.session_state.drawn_page = page
+
+
 # Router
 render_sidebar()
+_start_page_at_top()
 # Filled last, once this run was saved, but shown first: below a long page nobody
 # sees why their work is missing.
 workspace_notices = st.container()

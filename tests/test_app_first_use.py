@@ -335,6 +335,10 @@ def test_contact_search_reports_its_result_after_the_rerun(
     assert any("Found 1 contact." in item.value for item in app.success)
 
 
+def _scrolls_to_top(app):
+    return any("scrollTo(0, 0)" in item.proto.body for item in app.get("html"))
+
+
 def test_preparing_without_a_cv_says_why_the_page_changed(temp_db, tmp_path):
     job_id = facade.persist_manual_job(JOB)
     app = _app(tmp_path, "pipeline")
@@ -344,6 +348,10 @@ def test_preparing_without_a_cv_says_why_the_page_changed(temp_db, tmp_path):
         "Engineer at Alpha" in item.value and "CV first" in item.value
         for item in app.info
     )
+    # The message is at the top, and the click was low on a long page.
+    assert _scrolls_to_top(app)
+    app.run()
+    assert not _scrolls_to_top(app)
     _go(app, "discovery")
     assert not _says(app, "CV first")
 
