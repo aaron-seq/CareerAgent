@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from core import facade
@@ -79,6 +80,40 @@ def test_switch_jobs_isolates_drafts_and_restores_edited_content(temp_db, tmp_pa
     assert _area(app, "Body").value == "Edited Alpha body"
     assert _input(app, "Recipient Email").value == "alpha@example.test"
     assert app.session_state["current_draft"].company == "Alpha"
+
+
+LAST_EDITS = {
+    "Subject": "Late subject",
+    "Body": "Late body",
+    "Letter": "Late letter",
+    "Recipient Name": "Rae Recruiter",
+    "Recipient Email": "rae@example.test",
+}
+
+
+@pytest.mark.parametrize("leave", ["nav_pipeline", "draft_job_selection"])
+def test_an_edit_made_just_before_leaving_draft_studio_is_kept(
+    temp_db, tmp_path, monkeypatch, leave
+):
+    """The edit and the click arrive in one rerun, which draws another page."""
+    letter = {"letter": "First letter", "cited_metrics": [], "gaps": []}
+    monkeypatch.setattr(facade, "cover_letter_for_job", Mock(return_value=letter))
+    app = _draft_studio(tmp_path)
+    _button(app, "Draft cover letter").click().run()
+    fields = [*app.text_input, *app.text_area]
+    for field in fields:
+        if field.label in LAST_EDITS:
+            field.set_value(LAST_EDITS[field.label])
+    if leave == "nav_pipeline":
+        app.button(key=leave).click().run()
+        app.button(key="nav_draft").click().run()
+    else:
+        app.selectbox(key=leave).set_value(1).run()
+        app.selectbox(key=leave).set_value(0).run()
+    assert not app.exception
+    kept = {field.label: field.value for field in [*app.text_input, *app.text_area]}
+    assert {label: kept[label] for label in LAST_EDITS} == LAST_EDITS
+    assert app.session_state["current_draft"].body == "Late body"
 
 
 def test_new_generation_replaces_existing_editor_values(temp_db, tmp_path, monkeypatch):
@@ -365,6 +400,15 @@ def test_preferences_survive_navigation(temp_db, tmp_path):
     app.button(key="nav_onboarding").click().run()
     assert not app.exception
     assert _area(app, "Target Roles (one per line)").value == "Platform Engineer"
+
+
+def test_pasted_cv_text_survives_a_look_at_another_page(temp_db, tmp_path):
+    app = _app(tmp_path)
+    _area(app, "Paste CV text").set_value("Synthetic nurse, five years")
+    app.button(key="nav_pipeline").click().run()
+    app.button(key="nav_onboarding").click().run()
+    assert not app.exception
+    assert _area(app, "Paste CV text").value == "Synthetic nurse, five years"
 
 
 def test_removing_selected_job_resets_invalid_draft_selection(temp_db, tmp_path):

@@ -351,6 +351,25 @@ def _set_current_draft(draft: EmailDraft, workspace_key: str) -> None:
     st.session_state[f"draft_body_{workspace_key}"] = draft.body
 
 
+def _keep_draft_edit(workspace_key: str, field: str, key: str) -> None:
+    """Store an edit before a click in the same rerun can leave Draft Studio."""
+    value = st.session_state[key]
+    if field in ("subject", "body"):
+        setattr(st.session_state.current_draft, field, value)
+    elif field == "letter":
+        st.session_state.cover[field] = value
+    else:
+        st.session_state.draft_workspaces[workspace_key][field] = value
+
+
+def _draft_widget(workspace_key: str, field: str, key: str) -> dict[str, Any]:
+    return {
+        "key": key,
+        "on_change": _keep_draft_edit,
+        "args": (workspace_key, field, key),
+    }
+
+
 def _save_draft_locally(draft: EmailDraft) -> bool:
     """Add a draft to this session's history only once it is really on disk."""
     try:
@@ -439,6 +458,7 @@ init_session_state()
 # keeps what someone typed or chose while they look at another page.
 _KEPT_WIDGETS = (
     "application_detail",
+    "import_cv_text",
     "discovery_mode",
     "careers_url",
     "board_provider",
@@ -2466,7 +2486,11 @@ def page_draft_studio():
                 cover_key = f"cover_text_{workspace_key}"
                 if cover_key not in st.session_state:
                     st.session_state[cover_key] = cover["letter"]
-                cover["letter"] = st.text_area("Letter", height=300, key=cover_key)
+                cover["letter"] = st.text_area(
+                    "Letter",
+                    height=300,
+                    **_draft_widget(workspace_key, "letter", cover_key),
+                )
                 st.caption(f"{len(cover['letter'].split())} words")
                 if cover["cited_metrics"]:
                     st.caption(
@@ -2531,13 +2555,17 @@ def page_draft_studio():
             recipient_name = st.text_input(
                 "Recipient Name",
                 value=workspace.get("recipient_name", "Hiring Manager"),
-                key=f"recipient_name_{workspace_key}",
+                **_draft_widget(
+                    workspace_key, "recipient_name", f"recipient_name_{workspace_key}"
+                ),
             )
             recipient_email = st.text_input(
                 "Recipient Email",
                 value=workspace.get("recipient_email", ""),
                 placeholder="hiring@company.com",
-                key=f"recipient_email_{workspace_key}",
+                **_draft_widget(
+                    workspace_key, "recipient_email", f"recipient_email_{workspace_key}"
+                ),
             )
         workspace["recipient_name"] = recipient_name
         workspace["recipient_email"] = recipient_email
@@ -2627,10 +2655,14 @@ def page_draft_studio():
                 st.session_state[subject_key] = draft.subject
             if body_key not in st.session_state:
                 st.session_state[body_key] = draft.body
-            subject = st.text_input("Subject", key=subject_key)
+            subject = st.text_input(
+                "Subject", **_draft_widget(workspace_key, "subject", subject_key)
+            )
 
             # Editable body
-            body = st.text_area("Body", height=300, key=body_key)
+            body = st.text_area(
+                "Body", height=300, **_draft_widget(workspace_key, "body", body_key)
+            )
 
             # Update draft if edited
             if subject != draft.subject or body != draft.body:
