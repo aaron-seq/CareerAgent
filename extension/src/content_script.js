@@ -18,45 +18,112 @@
 const FILLED_OUTLINE = '2px solid #4caf50';
 const NEEDS_YOU_OUTLINE = '2px solid #f59e0b';
 
+// What a person can read: innerText leaves out hidden error and hint nodes. A
+// wholly hidden label still names its field, so fall back to its text.
 function textOf(node) {
-  return node ? (node.textContent || '').trim() : '';
+  return node ? (node.innerText || node.textContent || '').trim() : '';
+}
+
+function referencedTexts(el, attribute) {
+  return (el.getAttribute(attribute) || '')
+    .split(/\s+/)
+    .map((id) => (id ? textOf(document.getElementById(id)) : ''))
+    .filter(Boolean);
+}
+
+function enclosingGroups(el) {
+  const groups = [];
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (node.tagName === 'FIELDSET' || /^(?:group|radiogroup)$/.test(node.getAttribute('role'))) groups.push(node);
+  }
+  return groups;
+}
+
+function ariaNames(el) {
+  return [el.getAttribute('aria-label') || '', ...referencedTexts(el, 'aria-labelledby')].filter(Boolean);
+}
+
+/** Legends and labels of the groups around an element: "Reference 1". */
+function groupTexts(el) {
+  return enclosingGroups(el)
+    .flatMap((node) => [
+      node.tagName === 'FIELDSET' ? textOf(node.querySelector('legend')) : '',
+      ...ariaNames(node),
+    ])
+    .filter(Boolean);
+}
+
+/**
+ * The heading a field sits under, plus the short unlabelled text between them:
+ * many forms title a section with a plain <div> or an unbound <label>. Earlier
+ * blocks that hold their own fields or labels say nothing about this one.
+ */
+function titlesAbove(el) {
+  const headings = 'h1, h2, h3, h4, h5, h6, [role=heading]';
+  const cell = el.closest('td');
+  const column = cell?.closest('table')?.tHead?.rows[0]?.cells[cell.cellIndex];
+  const titles = column ? [textOf(column)] : [];
+  for (let node = el; node; node = node.parentElement) {
+    if (node.tagName === 'SECTION' || node.getAttribute('role') === 'region') titles.push(...ariaNames(node));
+    for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
+      if (prev.matches(headings)) return { heading: textOf(prev), titles };
+      const next = prev.nextElementSibling;
+      const titleLabel = prev.matches('label') && !prev.control && next && next.querySelector('label');
+      if (!titleLabel && prev.matches('input, select, textarea, label')) continue;
+      if (prev.querySelector('input, select, textarea, label')) continue;
+      const nested = prev.querySelectorAll(headings);
+      if (nested.length) return { heading: textOf(nested[nested.length - 1]), titles };
+      if ((prev.textContent || '').length <= 80) titles.push(textOf(prev));
+    }
+  }
+  return { heading: '', titles };
 }
 
 function describeField(el) {
-  let label = '';
-  if (el.labels && el.labels.length) {
-    label = el.labels[0].textContent || '';
-  } else if (el.getAttribute('aria-labelledby')) {
-    const ref = document.getElementById(el.getAttribute('aria-labelledby'));
-    if (ref) label = ref.textContent || '';
-  }
+  const label = Array.from(el.labels || [])
+    // A label wrapped around a select also contains its option texts.
+    .map((node) => (el.tagName === 'SELECT' ? textOf(node).replace(textOf(el), ' ') : textOf(node)))
+    .join(' ')
+    .trim();
+  const labelledBy = referencedTexts(el, 'aria-labelledby');
   return {
     autocomplete: el.getAttribute('autocomplete') || '',
     id: el.id || '',
     name: el.getAttribute('name') || '',
-    label,
+    label: label || labelledBy.join(' '),
     ariaLabel: el.getAttribute('aria-label') || '',
+    ariaLabelledBy: label ? labelledBy : [],
     placeholder: el.getAttribute('placeholder') || '',
     type: el.getAttribute('type') || '',
     inputMode: el.getAttribute('inputmode') || '',
+    description: [el, ...enclosingGroups(el)]
+      .flatMap((node) => [...referencedTexts(node, 'aria-describedby'), node.getAttribute('title') || ''])
+      .filter(Boolean)
+      .join(' '),
+    group: groupTexts(el),
+    ...titlesAbove(el),
   };
 }
 
 /**
- * A radio group's question lives on its fieldset legend or radiogroup label,
- * not on the individual "Yes"/"No" labels.
+ * A radio group's question lives on its fieldset legend and radiogroup label,
+ * not on the individual "Yes"/"No" labels, which are its options.
  */
 function describeRadioGroup(radio) {
   const field = describeField(radio);
   const fieldset = radio.closest('fieldset');
   const group = radio.closest('[role=radiogroup]');
-  let question = '';
-  if (fieldset) question = textOf(fieldset.querySelector('legend'));
-  if (!question && group) {
-    const ref = group.getAttribute('aria-labelledby');
-    question = group.getAttribute('aria-label') || textOf(ref && document.getElementById(ref));
-  }
-  return { ...field, label: question || field.label, autocomplete: '', type: '' };
+  const legend = fieldset ? textOf(fieldset.querySelector('legend')) : '';
+  const [question = '', ...alsoAsked] = [legend, ...(group ? ariaNames(group) : [])].filter(Boolean);
+  return {
+    ...field,
+    label: question,
+    ariaLabel: '',
+    ariaLabelledBy: alsoAsked,
+    group: field.group.filter((text) => text !== question && !alsoAsked.includes(text)),
+    autocomplete: '',
+    type: '',
+  };
 }
 
 function setNativeValue(el, value) {
@@ -100,7 +167,12 @@ function fillTextLike(el, result) {
   // forms) need a real option chosen, not typed text: never type into them,
   // but do flag a recognised question for the human.
   if (el.getAttribute('role') === 'combobox') {
-    if (decision.kind === 'question') flagForHuman(el, field, result);
+    if (decision.kind !== 'profile') flagForHuman(el, field, result);
+    return;
+  }
+  if (decision.kind === 'manual') {
+    // Essay prompts often mention a name or city; only short fields are flagged.
+    if (el.tagName !== 'TEXTAREA') flagForHuman(el, field, result);
     return;
   }
   if (decision.kind === 'profile') {
@@ -121,11 +193,25 @@ function fillTextLike(el, result) {
   result.answered += 1;
 }
 
+function isPlaceholder(option, select, assumeDisabled = false) {
+  return CareerAgentFieldMapping.isPlaceholderOption({
+    text: option.label || option.textContent || '',
+    value: option.value,
+    first: option === select.options[0],
+    disabled: assumeDisabled || Boolean(option.disabled),
+    hidden: Boolean(option.hidden),
+    question: option.value === '' ? describeField(select).label : '',
+  });
+}
+
 function fillSelect(el, result) {
   const field = describeField(el);
   if (!CareerAgentFieldMapping.mapFieldToQuestion(field)) return;
   const answer = CareerAgentFieldMapping.answerFor(field, profileRef);
-  const texts = Array.from(el.options || []).map((o) => o.textContent || o.value || '');
+  // Prompts and disabled options are not answers a person could give.
+  const texts = Array.from(el.options || []).map((o) =>
+    o.disabled || isPlaceholder(o, el) ? '' : o.label || o.textContent || ''
+  );
   let index = -1;
   if (answer) {
     index =
@@ -212,27 +298,31 @@ function fillOnce(profile) {
 
   document.querySelectorAll('select').forEach((el) => {
     if (el.disabled || !isVisibleControl(el)) return;
-    const selected = (el.options || [])[el.selectedIndex];
+    const options = Array.from(el.options || []);
+    const selected = el.multiple ? options.filter((o) => o.selected) : [options[el.selectedIndex]];
     // A real first option is still an answer. Fill only an absent selection
     // or an explicit non-answer placeholder, never an existing choice.
-    if (selected) {
-      const text = (selected.textContent || '').trim();
-      const placeholder = selected.value === '' || /^(?:please )?(?:select|choose)(?:\.\.\.| (?:an? )?(?:option|answer)| one)?[.!]?$/i.test(text);
-      if (!placeholder) return;
+    const choice = selected.find((o) => o && !isPlaceholder(o, el));
+    if (!choice) {
+      fillSelect(el, result);
+    } else if (choice.value === '' && isPlaceholder(choice, el, true)) {
+      // An empty first option in wording we cannot read ("Bitte wählen"): never
+      // overwrite it, but let the person check it.
+      const field = describeField(el);
+      if (CareerAgentFieldMapping.mapFieldToQuestion(field)) flagForHuman(el, field, result);
     }
-    fillSelect(el, result);
   });
 
   const groups = new Map();
   document.querySelectorAll('input[type=radio]').forEach((el) => {
     const name = el.getAttribute('name');
-    if (!name || el.disabled) return;
+    if (!name) return;
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(el);
   });
   groups.forEach((radios) => {
     if (radios.some((r) => r.checked)) return; // already answered
-    const visible = radios.filter(isVisibleControl);
+    const visible = radios.filter((r) => !r.disabled && isVisibleControl(r));
     if (visible.length) fillRadioGroup(visible, result);
   });
 
