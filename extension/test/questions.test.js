@@ -381,6 +381,7 @@ test('a compound or unrelated availability question gets no partial answer', () 
   assertLeftBlank({ label: 'Notice period', ariaLabel: 'Start date' });
   assertLeftBlank({ label: 'Start date', heading: 'Employment history' });
   assertLeftBlank({ label: 'Start date', group: ['Education 1'] });
+  assertLeftBlank({ label: 'Start date', heading: 'Current employer' });
   assertLeftBlank({ label: 'Start date', name: 'employment[0][start_date]' });
   assertLeftBlank({ label: 'Email', name: 'notice_period' });
   assertLeftBlank({ label: 'Notice period', id: 'notice_period_days' });
@@ -405,6 +406,7 @@ test('single availability questions are still answered', () => {
     assert.equal(answerFor({ label }, UK)?.value, value, label);
   }
   assert.equal(answerFor({ name: 'notice_period' }, UK).value, '4 weeks');
+  assert.equal(answerFor({ label: 'Notice period', heading: 'Current employer' }, UK).value, '4 weeks');
   assert.equal(
     answerFor({ label: 'Earliest start date', heading: 'Employment' }, UK).value,
     '2027-02-01'
@@ -419,6 +421,7 @@ test('the cover note answers only a question about wanting this job', () => {
     'Why are you interested in us? Why now?',
     'Did you write your own cover letter?',
     'Link to your cover letter',
+    'Why do you want to move to Berlin?',
   ]) {
     assertLeftBlank({ label });
   }
@@ -430,6 +433,9 @@ test('the cover note answers only a question about wanting this job', () => {
 test('demographic answers are not given for someone else or a second topic', () => {
   assertLeftBlank({ label: 'Emergency contact gender' });
   assertLeftBlank({ label: 'Gender and pronouns' });
+  const both = { answers: { ...UK.answers, pronouns: 'she/her' } };
+  assert.equal(answerFor({ label: 'Pronouns' }, both).value, 'she/her');
+  assert.equal(answerFor({ label: 'Gender and pronouns' }, both), null);
   assertLeftBlank({ label: 'Favourite colour', name: 'gender' });
   assert.equal(answerFor({ label: 'Gender identity', autocomplete: 'sex' }, UK).value, 'Woman');
 });

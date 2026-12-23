@@ -54,25 +54,19 @@ function groupTexts(el) {
 }
 
 /**
- * The heading a field sits under, plus the short unlabelled text between them:
- * many forms title a section with a plain <div> or an unbound <label>. Earlier
- * blocks that hold their own fields or labels say nothing about this one.
+ * The heading a field sits under, plus the short text between them: many forms
+ * title a section with a plain <div>. Earlier blocks that hold their own fields
+ * say nothing about this one.
  */
 function titlesAbove(el) {
   const headings = 'h1, h2, h3, h4, h5, h6, [role=heading]';
-  const cell = el.closest('td');
-  const column = cell?.closest('table')?.tHead?.rows[0]?.cells[cell.cellIndex];
-  const titles = column ? [textOf(column)] : [];
+  const fields = 'input, select, textarea, label';
+  const titles = [];
   for (let node = el; node; node = node.parentElement) {
-    if (node.tagName === 'SECTION' || node.getAttribute('role') === 'region') titles.push(...ariaNames(node));
     for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
-      if (prev.matches(headings)) return { heading: textOf(prev), titles };
-      const next = prev.nextElementSibling;
-      const titleLabel = prev.matches('label') && !prev.control && next && next.querySelector('label');
-      if (!titleLabel && prev.matches('input, select, textarea, label')) continue;
-      if (prev.querySelector('input, select, textarea, label')) continue;
-      const nested = prev.querySelectorAll(headings);
-      if (nested.length) return { heading: textOf(nested[nested.length - 1]), titles };
+      if (prev.matches(fields) || prev.querySelector(fields)) continue;
+      const heading = prev.matches(headings) ? prev : [...prev.querySelectorAll(headings)].pop();
+      if (heading) return { heading: textOf(heading), titles };
       if ((prev.textContent || '').length <= 80) titles.push(textOf(prev));
     }
   }
@@ -97,8 +91,7 @@ function describeField(el) {
     type: el.getAttribute('type') || '',
     inputMode: el.getAttribute('inputmode') || '',
     description: [el, ...enclosingGroups(el)]
-      .flatMap((node) => [...referencedTexts(node, 'aria-describedby'), node.getAttribute('title') || ''])
-      .filter(Boolean)
+      .flatMap((node) => referencedTexts(node, 'aria-describedby'))
       .join(' '),
     group: groupTexts(el),
     ...titlesAbove(el),
@@ -120,7 +113,6 @@ function describeRadioGroup(radio) {
     label: question,
     ariaLabel: '',
     ariaLabelledBy: alsoAsked,
-    group: field.group.filter((text) => text !== question && !alsoAsked.includes(text)),
     autocomplete: '',
     type: '',
   };
@@ -165,9 +157,9 @@ function fillTextLike(el, result) {
   if (!decision) return;
   // Custom-dropdown widgets (React-select comboboxes, seen on real Greenhouse
   // forms) need a real option chosen, not typed text: never type into them,
-  // but do flag a recognised question for the human.
+  // but do flag a recognised field for the human.
   if (el.getAttribute('role') === 'combobox') {
-    if (decision.kind !== 'profile') flagForHuman(el, field, result);
+    flagForHuman(el, field, result);
     return;
   }
   if (decision.kind === 'manual') {
@@ -299,11 +291,10 @@ function fillOnce(profile) {
   document.querySelectorAll('select').forEach((el) => {
     if (el.disabled || !isVisibleControl(el)) return;
     const options = Array.from(el.options || []);
-    const selected = el.multiple ? options.filter((o) => o.selected) : [options[el.selectedIndex]];
     // A real first option is still an answer. Fill only an absent selection
     // or an explicit non-answer placeholder, never an existing choice.
-    const choice = selected.find((o) => o && !isPlaceholder(o, el));
-    if (!choice) {
+    const choice = options[el.selectedIndex];
+    if (!choice || isPlaceholder(choice, el)) {
       fillSelect(el, result);
     } else if (choice.value === '' && isPlaceholder(choice, el, true)) {
       // An empty first option in wording we cannot read ("Bitte wählen"): never

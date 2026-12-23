@@ -314,6 +314,7 @@ test('harmless wording around an ordinary label does not cost the candidate the 
       'Full name (as it appears on your resume)',
       'Full legal name as it appears on your LinkedIn',
       'Legal Name (First & Last)',
+      'First name and last name',
       'Full name (first, last)',
     ],
     email: ['Email ID', 'E-Mail-Adresse', 'What is the best email to reach you at?', 'Current email address', 'Preferred email', 'Email address (we will use this to contact you)'],
@@ -341,6 +342,9 @@ test('an aside or qualifier never hides whose, or which, value is wanted', () =>
     'Name as it appears on your reference letter',
     'First name (your manager)',
     'Email (and phone)',
+    'Email (work)',
+    'Phone (backup)',
+    'LinkedIn (company page)',
     'Signature (email)',
     'How did you hear about us? (LinkedIn)',
     'Location (where you want to work)',
@@ -368,4 +372,67 @@ test('a control whose type and name both say email needs no readable label', () 
   assertManual({ type: 'email', name: 'email', label: 'Referee' });
   assertManual({ type: 'email', name: 'email', label: 'Email of your last boss' });
   assertManual({ type: 'email', name: 'phone', label: 'Kontakt' });
+});
+
+test('each autocomplete rule holds on its own, without a second conflicting cue', () => {
+  for (const autocomplete of [
+    'country', 'address-line2', 'postal-code', 'cc-name', 'bday', 'tel-extension', 'honorific-prefix',
+    'work email', 'work tel', 'fax tel', 'home given-name', 'given-name family-name',
+  ]) {
+    assertManual({ autocomplete });
+  }
+  assert.equal(mapFieldToProfileKey({ autocomplete: 'address-level2', label: 'City' }), 'location');
+});
+
+test('an example address says which service is meant, and nothing else', () => {
+  const linkedin = 'https://www.linkedin.com/in/your-name';
+  assert.equal(mapFieldToProfileKey({ label: 'Profile URL', placeholder: linkedin }), 'linkedin');
+  assert.equal(mapFieldToProfileKey({ label: 'Website', placeholder: 'https://www.your-name.com' }), 'portfolio');
+  assertManual({ label: 'Website', placeholder: linkedin });
+});
+
+test('a name part or an unlabelled id is not mistaken for the whole name', () => {
+  assertManual({ label: 'Name', name: 'name[first]' });
+  assertManual({ label: 'Name', placeholder: 'Last' });
+  assertManual({ name: 'event_name' });
+  assert.equal(mapFieldToProfileKey({ name: 'applicant_name' }), 'fullName');
+  assert.equal(mapFieldToProfileKey({ type: 'email', name: 'emailAddress' }), 'email');
+  assert.equal(mapFieldToProfileKey({ label: 'First (Given) Name' }), 'firstName');
+  assert.equal(mapFieldToProfileKey({ label: 'Last (Family) Name' }), 'lastName');
+});
+
+test('a group about someone else counts even when its wording is not a plain title', () => {
+  assertManual({ label: 'Name', group: ['Details of your current supervisor'] });
+  assertManual({ label: 'Phone', group: ['Someone to call in an emergency'] });
+  assert.equal(mapFieldToProfileKey({ label: 'Phone', group: ['Phone'] }), 'phone');
+});
+
+test('an id that names something else overrules a generic label', () => {
+  for (const [label, names] of [
+    ['Name', ['project_name', 'witnessName', 'name_of_institution', 'teams[0][name]']],
+    ['Email', ['recruiter_email', 'referenceEmail', 'email_work']],
+    ['Phone', ['colleague_phone', 'emergencyPhone']],
+    ['Location', ['job_location', 'interview-location']],
+  ]) {
+    for (const name of names) {
+      assertManual({ label, name });
+      assertManual({ label, id: name });
+    }
+  }
+  // Ids used by the supported forms, and ones that say nothing.
+  for (const [label, name, key] of [
+    ['Name', '_systemfield_name', 'fullName'],
+    ['First Name', 'job_application[first_name]', 'firstName'],
+    ['Email', 'applicantEmail', 'email'],
+    ['Phone', 'phone_number', 'phone'],
+    ['Phone Number', 'q-phone', 'phone'],
+    ['Email', 'apply_form_main_email', 'email'],
+    ['Name', 'q_name', 'fullName'],
+    ['Current location', 'location-input', 'location'],
+    ['Location (City)', 'candidate-location', 'location'],
+    ['LinkedIn URL', 'urls[LinkedIn]', 'linkedin'],
+    ['Name', 'question_8842[text]', 'fullName'],
+  ]) {
+    assert.equal(mapFieldToProfileKey({ label, name }), key, name);
+  }
 });
