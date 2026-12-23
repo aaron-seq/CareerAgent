@@ -21,11 +21,15 @@ tool guess; a wrong file would silently poison the sponsor lookup.
 from __future__ import annotations
 
 import argparse
+import csv
+import os
 import re
 import sys
 from pathlib import Path
 
 import httpx
+
+from core.atomic import atomic_write
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "core" / "enrichment" / "data"
 
@@ -59,33 +63,43 @@ def find_uk_csv_url(client: httpx.Client) -> str:
     return matches[0]
 
 
-def download(url: str, dest: Path, client: httpx.Client) -> int:
-    """Stream a URL to disk. Returns bytes written."""
+def download(url: str, dest: Path, client: httpx.Client) -> tuple[int, int]:
+    """Stream a register, validate it, then replace ``dest`` in one step.
+
+    Returns (bytes written, employers found). On any failure an existing
+    dataset is left as it was.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
     written = 0
-    with client.stream("GET", url) as resp:
-        resp.raise_for_status()
-        with open(tmp, "wb") as fh:
+    with atomic_write(dest) as staged:
+        with client.stream("GET", url) as resp:
+            resp.raise_for_status()
             for chunk in resp.iter_bytes():
-                fh.write(chunk)
+                staged.write(chunk)
                 written += len(chunk)
-    if written == 0:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"Downloaded 0 bytes from {url}")
-    tmp.replace(dest)
-    return written
+        if written == 0:
+            raise RuntimeError(f"Downloaded 0 bytes from {url}")
+        staged.flush()
+        employers = verify(Path(staged.name))
+        # Public data, and the app may run under another account than this one.
+        os.chmod(staged.name, 0o644)
+    return written, employers
 
 
-def verify(dest: Path) -> int:
-    """Confirm the download parses and has a usable employer column."""
+def verify(path: Path) -> int:
+    """Confirm the file parses and has a usable employer column."""
     from core.enrichment.visa import VisaSponsorFilter
 
-    filt = VisaSponsorFilter.from_csv(dest)
-    if not filt.loaded:
+    try:
+        filt = VisaSponsorFilter.from_csv(path)
+    except (ValueError, csv.Error) as exc:
+        # The parser's message can quote a whole HTML page; do not repeat it.
         raise RuntimeError(
-            f"{dest} downloaded but produced no employer names. Check the file."
-        )
+            "The file is not a recognized sponsor CSV: no employer-name column. "
+            "Check that the URL points to the CSV itself, not to a web page."
+        ) from exc
+    if not filt.loaded:
+        raise RuntimeError("The file contains no employer names. Check the source.")
     return len(filt)
 
 
@@ -120,9 +134,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
 
             print(f"Downloading {url}")
-            size = download(url, dest, client)
-            count = verify(dest)
-    except httpx.HTTPError as exc:
+            size, count = download(url, dest, client)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         print(f"Download failed: {exc}", file=sys.stderr)
         print(
             "If this machine has no outbound access, download the file "
@@ -130,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
