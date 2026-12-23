@@ -133,7 +133,7 @@ _KEYLESS_AGGREGATORS: dict[str, Callable[[], JobSource]] = {
 
 
 def init_persistence() -> None:
-    """Ensure the schema exists. Safe to call on every app start."""
+    """Ensure the schema exists and is current. Cheap to call before any work."""
     init_db()
 
 
