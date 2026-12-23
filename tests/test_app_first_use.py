@@ -156,15 +156,17 @@ def test_board_buttons_say_what_they_do(temp_db, tmp_path):
     assert app.button(key=f"adv_{app_id}").label == "Move to Applied"
 
 
-def test_interview_prep_does_not_claim_to_use_an_empty_description(temp_db, tmp_path):
-    app = _app(tmp_path, "draft", cv_profile=CVProfile(name="S"), selected_jobs=[JOB])
-    assert _says(app, "general questions")
-    assert not _says(app, "derived from this job description")
-    detailed = JOB.model_copy(update={"tech_stack": ["Python"]})
-    app = _app(
-        tmp_path, "draft", cv_profile=CVProfile(name="S"), selected_jobs=[detailed]
-    )
-    assert _says(app, "derived from this job description")
+@pytest.mark.parametrize(
+    ("description", "specific"),
+    [("Must know Python and SQL.", True), ("A friendly place to work.", False)],
+)
+def test_interview_prep_says_when_its_questions_are_general(
+    temp_db, tmp_path, description, specific
+):
+    job = JOB.model_copy(update={"description": description})
+    app = _app(tmp_path, "draft", cv_profile=CVProfile(name="S"), selected_jobs=[job])
+    assert _says(app, "derived from this job description") is specific
+    assert _says(app, facade.interview_prep_note(JOB)) is not specific
 
 
 def test_disabled_primary_buttons_do_not_look_active():
@@ -485,3 +487,52 @@ def test_an_unanswered_contact_search_is_explained(temp_db, tmp_path):
     [error] = [item.value for item in app.error]
     assert "The web search did not answer" in error and "manually" in error
     assert "example.test" not in error and "OSError" not in error
+
+
+def test_a_rate_limited_model_says_so_and_keeps_the_draft(temp_db, tmp_path):
+    """The engine used to hide this behind a basic plan; now it is reported."""
+    from core.llm import CloudLLMClient
+
+    app = _app(
+        tmp_path,
+        "draft",
+        llm_client=CloudLLMClient(api_key="synthetic-key"),
+        llm_provider="Groq (cloud, free tier)",
+        cv_profile=CVProfile(name="S"),
+        selected_jobs=[JOB],
+        current_draft=EmailDraft(subject="s", body="My own words", company="Alpha"),
+    )
+    limited = Mock(status_code=429, text="raw provider text", headers={})
+    with patch("core.llm.requests.post", return_value=limited):
+        _click(app, "Generate Email")
+    [error] = [item.value for item in app.error]
+    assert "rate limit hit. Wait for the quota window" in error
+    assert "raw provider text" not in error and "failed:" not in error
+    assert _find(app, "text_area", "Body").value == "My own words"
+
+
+# -- Importing a long CV ---------------------------------------------------- #
+
+
+@pytest.mark.parametrize("extra", [0, 1500])
+def test_a_partly_read_cv_says_how_much_is_missing(
+    temp_db, tmp_path, monkeypatch, extra
+):
+    from core.cv_parser import MAX_CV_CHARS
+    from core.llm import LocalLLMClient
+
+    monkeypatch.setattr(
+        LocalLLMClient,
+        "generate_json",
+        lambda *_, **__: {"name": "Synthetic Candidate", "skills": ["Python"]},
+    )
+    app = _app(tmp_path, llm_client=LocalLLMClient())
+    _find(app, "text_area", "Paste CV text").set_value("x" * (MAX_CV_CHARS + extra))
+    _click(app, "Parse CV")
+    assert any("CV parsed and saved" in item.value for item in app.success)
+    missing = [item.value for item in app.warning if "not read" in item.value]
+    if not extra:
+        assert missing == []
+        return
+    [notice] = missing
+    assert "last 1,500 characters" in notice and "Build or edit a CV" in notice

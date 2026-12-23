@@ -1475,6 +1475,7 @@ def page_onboarding():
     llm_ready = bool(st.session_state.llm_client)
     if st.session_state.get("cv_save_notice"):
         st.success(st.session_state.cv_save_notice)
+    _render_flash("cv")
     if st.session_state.get("cv_backup_warning"):
         st.warning(st.session_state.cv_backup_warning)
     build_tab, import_tab = st.tabs(["Build or edit a CV", "Import PDF or text"])
@@ -1534,6 +1535,16 @@ def page_onboarding():
 
                         if _save_cv_profile(profile):
                             st.session_state.cv_save_notice = f"CV parsed and saved. Found {len(profile.experiences)} work experiences."
+                            if parser.omitted_chars:
+                                _flash(
+                                    f"Your CV is long, so its last "
+                                    f"{parser.omitted_chars:,} characters were not "
+                                    "read by the model. Compare the end of your CV "
+                                    "with the result, and add what is missing under "
+                                    "Build or edit a CV.",
+                                    "warning",
+                                    "cv",
+                                )
                             _rerun()
 
                     except Exception as exc:
@@ -2412,13 +2423,9 @@ def page_draft_studio():
         with st.expander("Interview prep"):
             questions = facade.interview_questions(current_job, limit=10)
             st.caption(
-                "Likely questions derived from this job description, plus "
+                facade.interview_prep_note(current_job)
+                or "Likely questions derived from this job description, plus "
                 "standard behavioral prompts."
-                if current_job.tech_stack
-                or current_job.requirements
-                or current_job.problems
-                else "No skills or requirements are recorded for this job, so these "
-                "are general questions. Read the posting for role-specific ones."
             )
             for q in questions:
                 st.write(f"- {q}")
