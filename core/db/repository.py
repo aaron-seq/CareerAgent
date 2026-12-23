@@ -151,6 +151,12 @@ class JobRepository:
             row.description = existing.description
         if source_id is None and not row.url:
             row.url = existing.url
+        # Another employer's enrichment (visa, layoffs) must not carry over;
+        # facade.link_companies sets the new link.
+        if normalize_company_name(existing.company_name) != normalize_company_name(
+            row.company_name
+        ):
+            existing.company_id = None
         # Update mutable fields in place.
         for field in (
             "title",

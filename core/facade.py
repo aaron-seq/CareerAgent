@@ -409,17 +409,24 @@ def ingest_ats(
 
 
 def link_companies(session) -> int:
-    """Ensure every job points at a Company row.
+    """Ensure every job points at the Company row of its own employer.
 
     Ingestion stores the company *name* on the job; enrichment (visa,
     Glassdoor, layoffs) lives on ``Company``. This backfills the link so the
-    two can be joined per job.
+    two can be joined per job, and corrects a link left over from an earlier
+    employer name. Company rows are never deleted. Returns the links set.
     """
     repo = JobRepository(session)
     companies = CompanyRepository(session)
+    names = {c.id: c.normalized_name for c in session.exec(select(Company)).all()}
     linked = 0
     for row in repo.list(include_duplicates=True):
-        if row.company_id is not None or not row.company_name:
+        if not row.company_name:
+            row.company_id = None
+            continue
+        if row.company_id is not None and names.get(
+            row.company_id
+        ) == normalize_company_name(row.company_name):
             continue
         row.company_id = companies.get_or_create(row.company_name).id
         session.add(row)
