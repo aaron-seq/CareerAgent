@@ -4,7 +4,8 @@ Repositories: the only place domain models meet the database.
 Each repository converts between ``core.models`` domain objects and the
 SQLModel rows in ``core.db.tables``, and encapsulates the queries the rest of
 the app needs. Upserts key off natural identifiers (``(source, source_id)`` for
-jobs, ``email_hash`` for suppression) so re-ingesting is idempotent.
+jobs, or the posting's own content when a source gives no id; ``email_hash`` for
+suppression) so re-ingesting is idempotent.
 """
 
 from __future__ import annotations
@@ -109,6 +110,11 @@ class CompanyRepository:
 # --------------------------------------------------------------------------- #
 
 
+def _same_text(a: str | None, b: str | None) -> bool:
+    """Equal apart from letter case and spacing."""
+    return (a or "").casefold().split() == (b or "").casefold().split()
+
+
 class JobRepository:
     def __init__(self, session: Session):
         self.session = session
@@ -118,11 +124,18 @@ class JobRepository:
     ) -> JobPostingRow:
         """Insert or update a job keyed on (source, source_id).
 
-        Falls back to dedup_key when the source provides no id.
+        Falls back to the posting's own content when the source provides no id;
+        see :meth:`_find_without_id`.
         """
+        # Adapters stringify the provider's id, so a missing one arrives as
+        # "None". As an id it would make every such posting overwrite the last.
+        if source_id in ("", "None"):
+            source_id = None
         row = job_to_row(job, source, source_id)
-        existing: Optional[JobPostingRow] = None
-        if source_id is not None:
+        existing: Optional[JobPostingRow]
+        if source_id is None:
+            existing = self._find_without_id(row)
+        else:
             existing = self.session.exec(
                 select(JobPostingRow).where(
                     JobPostingRow.source == source,
@@ -133,6 +146,17 @@ class JobRepository:
             self.session.add(row)
             self.session.flush()
             return row
+        # What the source left out this time is not evidence that it is gone.
+        if not row.description.strip():
+            row.description = existing.description
+        if source_id is None and not row.url:
+            row.url = existing.url
+        # Another employer's enrichment (visa, layoffs) must not carry over;
+        # facade.link_companies sets the new link.
+        if normalize_company_name(existing.company_name) != normalize_company_name(
+            row.company_name
+        ):
+            existing.company_id = None
         # Update mutable fields in place.
         for field in (
             "title",
@@ -148,6 +172,39 @@ class JobRepository:
         self.session.add(existing)
         self.session.flush()
         return existing
+
+    def _find_without_id(self, row: JobPostingRow) -> Optional[JobPostingRow]:
+        """The stored posting that ``row``, which has no source id, repeats.
+
+        A match is overwritten, so this is stricter than the dedup key alone:
+        title and location must read the same (the key drops the difference
+        between "C++" and "C#", or a second city word), and two known URLs must
+        be equal. A posting without a URL matches one that has it, unless there
+        are several to choose from.
+
+        Imports used to add a copy each time. Those copies stay, because an
+        application may refer to any of them; the oldest, which deduplication
+        keeps visible, is the one that gets updated.
+        """
+        candidates = [
+            stored
+            for stored in self.session.exec(
+                select(JobPostingRow)
+                .where(
+                    JobPostingRow.source == row.source,
+                    col(JobPostingRow.source_id).is_(None),
+                    JobPostingRow.dedup_key == row.dedup_key,
+                )
+                .order_by(col(JobPostingRow.id))
+            )
+            if _same_text(stored.title, row.title)
+            and _same_text(stored.location, row.location)
+        ]
+        for stored in candidates:
+            if (stored.url or None) == (row.url or None):
+                return stored
+        one_sided = [c for c in candidates if not (c.url and row.url)]
+        return one_sided[0] if len({c.url for c in one_sided}) == 1 else None
 
     def get(self, job_id: int) -> Optional[JobPostingRow]:
         return self.session.get(JobPostingRow, job_id)

@@ -11,8 +11,10 @@ from .tables import (
     JobPostingRow,
     SuppressionRow,
 )
+from .upgrade import DatabaseUpgradeError
 
 __all__ = [
+    "DatabaseUpgradeError",
     "get_engine",
     "get_session",
     "init_db",

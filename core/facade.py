@@ -144,7 +144,7 @@ _KEYLESS_AGGREGATORS: dict[str, Callable[[], JobSource]] = {
 
 
 def init_persistence() -> None:
-    """Ensure the schema exists. Safe to call on every app start."""
+    """Ensure the schema exists and is current. Cheap to call before any work."""
     init_db()
 
 
@@ -430,17 +430,24 @@ def ingest_ats(
 
 
 def link_companies(session) -> int:
-    """Ensure every job points at a Company row.
+    """Ensure every job points at the Company row of its own employer.
 
     Ingestion stores the company *name* on the job; enrichment (visa,
     Glassdoor, layoffs) lives on ``Company``. This backfills the link so the
-    two can be joined per job.
+    two can be joined per job, and corrects a link left over from an earlier
+    employer name. Company rows are never deleted. Returns the links set.
     """
     repo = JobRepository(session)
     companies = CompanyRepository(session)
+    names = {c.id: c.normalized_name for c in session.exec(select(Company)).all()}
     linked = 0
     for row in repo.list(include_duplicates=True):
-        if row.company_id is not None or not row.company_name:
+        if not row.company_name:
+            row.company_id = None
+            continue
+        if row.company_id is not None and names.get(
+            row.company_id
+        ) == normalize_company_name(row.company_name):
             continue
         row.company_id = companies.get_or_create(row.company_name).id
         session.add(row)
@@ -1139,17 +1146,6 @@ def record_opt_out(email: str) -> None:
         ).opt_out(email)
 
 
-def job_from_dict(d: dict[str, Any]) -> JobPosting:
-    """Rehydrate a JobPosting from a top_jobs() card (for tailoring/scoring)."""
-    with get_session() as session:
-        row = JobRepository(session).get(d["id"])
-        return (
-            row_to_job(row)
-            if row
-            else JobPosting(title=d["title"], company=d["company"])
-        )
-
-
 # --------------------------------------------------------------------------- #
 # Careers-URL discovery (ATS detection -> JSON-LD fallback)
 # --------------------------------------------------------------------------- #
@@ -1343,6 +1339,8 @@ def mark_applied(job_id: int, cv_profile_id: int | None = None) -> dict[str, Any
     the follow-up reminder). A further-along status is left alone
     (``changed: False``); a closed (rejected/withdrawn) one is reported.
     """
+    from .db.tables import ApplicationRow
+
     init_persistence()
     with get_session() as session:
         job = JobRepository(session).get(job_id)
@@ -1355,6 +1353,9 @@ def mark_applied(job_id: int, cv_profile_id: int | None = None) -> dict[str, Any
                 app = tracker.create_application(job, cv_profile_id)
             except BlacklistedCompanyError as exc:
                 return {"ok": False, "error": f"blacklisted: {exc}"}
+            except DuplicateApplicationError as exc:  # added by another session
+                app = session.get(ApplicationRow, exc.application_id)
+                assert app is not None
         if app.status in (ApplicationStatus.REJECTED, ApplicationStatus.WITHDRAWN):
             return {
                 "ok": False,

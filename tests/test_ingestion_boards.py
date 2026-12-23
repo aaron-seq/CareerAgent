@@ -338,6 +338,28 @@ def test_smartrecruiters_survives_a_dead_detail_call():
 
 
 @respx.mock
+def test_smartrecruiters_failed_detail_keeps_the_stored_description(session):
+    base = "https://api.smartrecruiters.com/v1/companies/Ubisoft2/postings"
+    respx.get(url__regex=rf"{base}\?.*").mock(
+        return_value=httpx.Response(200, json=_SR_LIST)
+    )
+    detail = respx.get(f"{base}/744000145800584")
+    detail.mock(return_value=httpx.Response(200, json=_SR_DETAIL))
+    service = IngestionService(session)
+    source = SmartRecruitersSource("Ubisoft2")
+    with httpx.Client() as client:
+        assert service.ingest(source, client=client).warnings == []
+        (row,) = service.jobs.list()
+        stored = row.description
+        assert stored
+        detail.mock(return_value=httpx.Response(500))
+        result = service.ingest(source, client=client)
+    assert row.description == stored
+    (warning,) = result.warnings
+    assert "1" in warning and "description" in warning
+
+
+@respx.mock
 def test_smartrecruiters_wrong_slug_returns_200_and_no_jobs():
     """A bad slug is HTTP 200 with totalFound 0, not a 404 -- so an empty
     result is all a caller gets to distinguish "no such company" from

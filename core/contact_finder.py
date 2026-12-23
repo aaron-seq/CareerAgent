@@ -205,12 +205,6 @@ class ContactFinder:
             if isinstance(query, str) and query.strip()
         ]
 
-    def generate_email_permutations(
-        self, first_name: str, last_name: str, domain: str
-    ) -> List[ContactCandidate]:
-        """Compatibility entry point for locally validated, unverified patterns."""
-        return generate_contact_patterns(first_name, last_name, domain)
-
     def _extract_role_keyword(self, job_title: str) -> str:
         """Extract key role keyword from job title"""
         keywords = [

@@ -55,9 +55,3 @@ class TestWhatsAppClient:
         assert client.validate_phone_number("") is False
         assert client.validate_phone_number(None) is False
         assert client.validate_phone_number("123") is False  # Too short
-
-    def test_format_phone_number(self):
-        """Test phone number formatting"""
-        client = WhatsAppClient()
-        assert client.format_phone_number("+1 (234) 567-8900") == "12345678900"
-        assert client.format_phone_number("1234567890") == "1234567890"

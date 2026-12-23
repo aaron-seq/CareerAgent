@@ -7,6 +7,8 @@ import pytest
 import respx
 
 from core import facade
+from core.db.repository import CompanyRepository, JobRepository
+from core.db.tables import Company
 from core.models import CVProfile, EmailDraft, Experience, JobPosting
 from core.outreach import ComplianceConfig, LIARecord
 
@@ -742,6 +744,57 @@ def test_blacklisted_company_disappears_from_discovery(temp_db):
     facade.unblacklist_company("Acme")
     assert {j["company"] for j in facade.top_jobs()} == {"Acme Inc", "Globex"}
     assert facade.blacklisted_companies() == []
+
+
+def _upsert_for(session, company: str):
+    return JobRepository(session).upsert(
+        JobPosting(title="Engineer", company=company), "fixture", "same-posting"
+    )
+
+
+def test_changed_employer_does_not_inherit_company_signals(temp_db):
+    with facade.get_session() as session:
+        companies = CompanyRepository(session)
+        alpha_id = companies.get_or_create("Alpha", sponsors_visa=True).id
+        assert _upsert_for(session, "Alpha").company_id is None
+        assert facade.link_companies(session) == 1
+    assert facade.top_jobs()[0]["sponsors_visa"] is True
+
+    with facade.get_session() as session:
+        _upsert_for(session, "Beta")
+    # Even before the next refresh relinks it, the job must not show Alpha's data.
+    (job,) = facade.top_jobs()
+    assert (job["company"], job["sponsors_visa"]) == ("Beta", None)
+    assert facade.top_jobs(sponsors_visa_only=True) == []
+
+    with facade.get_session() as session:
+        assert facade.link_companies(session) == 1
+        row = _upsert_for(session, "Beta")
+        linked = session.get(Company, row.company_id)
+        assert linked is not None and linked.name == "Beta"
+        alpha = session.get(Company, alpha_id)
+        assert alpha is not None and alpha.sponsors_visa is True  # not deleted
+
+
+def test_link_companies_repairs_stale_links_and_keeps_equivalent_names(temp_db):
+    with facade.get_session() as session:
+        row = _upsert_for(session, "Alpha Inc")
+        assert facade.link_companies(session) == 1
+        alpha_id = row.company_id
+        row = _upsert_for(session, "ALPHA, Inc.")  # same employer, new spelling
+        assert row.company_id == alpha_id
+        assert facade.link_companies(session) == 0
+
+        # What earlier versions left behind: a new name on the old link.
+        row.company_name = "Beta"
+        session.commit()
+        assert facade.link_companies(session) == 1
+        assert row.company_id != alpha_id
+        assert facade.link_companies(session) == 0
+
+        row.company_name = ""  # an unnamed employer has nobody's signals
+        facade.link_companies(session)
+        assert row.company_id is None
 
 
 # --------------------------------------------------------------------------- #

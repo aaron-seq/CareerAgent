@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -496,3 +498,61 @@ def test_legacy_closed_row_does_not_hide_active_application(temp_db):
     assert first["application_id"] == active and first["changed"]
     assert facade.mark_applied(job_id) == {**first, "changed": False}
     assert facade.pipeline_board()["withdrawn"][0]["application_id"] == closed
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "reported"),
+    [
+        ("applied", "rejected", 0),  # a live application wins over a newer closed one
+        ("applied", "withdrawn", 0),
+        ("withdrawn", "saved", 1),
+        ("saved", "saved", 1),  # otherwise the newest is reported
+        ("rejected", "withdrawn", 1),
+    ],
+)
+def test_which_of_several_legacy_applications_is_reported(
+    temp_db, older, newer, reported
+):
+    """Without a CV the database allows several applications for one job."""
+    from core.db.repository import ApplicationRepository, JobRepository
+    from core.db.tables import ApplicationStatus
+
+    job_id = _job()
+    with facade.get_session() as session:
+        job = JobRepository(session).get(job_id)
+        assert job is not None
+        applications = ApplicationRepository(session)
+        ids = [
+            applications.create(job, status=ApplicationStatus(status)).id
+            for status in (older, newer)
+        ]
+    assert facade.add_to_pipeline(job_id)["application_id"] == ids[reported]
+
+
+@pytest.mark.parametrize("action", ["add_to_pipeline", "mark_applied"])
+def test_simultaneous_adds_of_one_job_report_the_same_application(
+    temp_db, monkeypatch, action
+):
+    """Both sessions look first and find nothing; only one insert can win."""
+    from core.db.repository import ApplicationRepository
+
+    job_id, cv_id = _job(), facade.persist_cv(CV)
+    both_looked = threading.Barrier(2, timeout=10)
+    create = ApplicationRepository.create
+
+    def create_after_both_looked(self, *args, **kwargs):
+        both_looked.wait()
+        return create(self, *args, **kwargs)
+
+    monkeypatch.setattr(ApplicationRepository, "create", create_after_both_looked)
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(getattr(facade, action), job_id, cv_id) for _ in "ab"]
+        results = [future.result() for future in futures]
+
+    assert len({result["application_id"] for result in results}) == 1
+    if action == "add_to_pipeline":
+        assert sorted(result["ok"] for result in results) == [False, True]
+        assert next(r for r in results if not r["ok"])["error"].startswith("duplicate")
+    else:
+        assert [result["status"] for result in results] == ["applied", "applied"]
+    assert sum(map(len, facade.pipeline_board().values())) == 1

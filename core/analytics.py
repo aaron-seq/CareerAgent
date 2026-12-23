@@ -1,5 +1,5 @@
 """
-Analytics: application funnel, A/B variant tracking, interview prep.
+Analytics: application funnel and interview prep.
 
 The funnel is computed from current application statuses (we don't store full
 transition history yet), so "reached" counts reflect applications currently at
@@ -61,28 +61,6 @@ def compute_funnel(apps) -> Funnel:
         rejected=counts[ApplicationStatus.REJECTED.value],
         withdrawn=counts[ApplicationStatus.WITHDRAWN.value],
     )
-
-
-@dataclass
-class VariantStats:
-    variant: str
-    sent: int = 0
-    responses: int = 0
-
-    @property
-    def response_rate(self) -> float:
-        return (self.responses / self.sent) if self.sent else 0.0
-
-
-def variant_response_rates(records: list[tuple[str, bool]]) -> dict[str, VariantStats]:
-    """Aggregate (variant_label, got_response) records into per-variant stats."""
-    stats: dict[str, VariantStats] = {}
-    for variant, responded in records:
-        s = stats.setdefault(variant, VariantStats(variant=variant))
-        s.sent += 1
-        if responded:
-            s.responses += 1
-    return stats
 
 
 # --------------------------------------------------------------------------- #

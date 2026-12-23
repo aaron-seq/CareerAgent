@@ -125,8 +125,11 @@ class IngestionService:
 
         result.warnings.extend(getattr(source, "warnings", []))
         result.fetched = len(fetched)
+        kept_descriptions = 0
         for fj in fetched:
             row = self.jobs.upsert(fj.job, source=fj.source, source_id=fj.source_id)
+            if row.description and not fj.job.description.strip():
+                kept_descriptions += 1
             row.remote = fj.remote
             row.salary_min = fj.salary_min
             row.salary_max = fj.salary_max
@@ -139,5 +142,10 @@ class IngestionService:
             row.date_posted = ensure_utc(fj.date_posted) if fj.date_posted else None
             self.session.add(row)
             result.upserted += 1
+        if kept_descriptions:
+            result.warnings.append(
+                f"{source.source} sent no description for {kept_descriptions} "
+                "already saved job(s); the earlier text was kept."
+            )
         self.session.flush()
         return result
