@@ -167,6 +167,21 @@ def test_the_chosen_job_stays_chosen_after_visiting_other_pages(temp_db, tmp_pat
     assert app.selectbox(key="draft_job_selection").value == 0
 
 
+def test_jobs_to_draft_for_show_their_place(temp_db, tmp_path):
+    """Otherwise a message can be written for the same title in the wrong city."""
+    app = _draft_studio(tmp_path)
+    app.session_state["selected_jobs"] = [
+        JobPosting(title="Engineer", company="Acme", location=place)
+        for place in ("Berlin", "Munich", None)
+    ]
+    app.run()
+    assert app.selectbox(key="draft_job_selection").options == [
+        "Engineer at Acme (Berlin)",
+        "Engineer at Acme (Munich)",
+        "Engineer at Acme",
+    ]
+
+
 def test_removing_a_later_or_the_chosen_job_leaves_a_usable_choice(temp_db, tmp_path):
     jobs = [JobPosting(title="Engineer", company=name) for name in "ABC"]
     for chosen, removed, expected in ((1, 2, "B"), (1, 1, "A"), (2, 0, "C")):

@@ -16,6 +16,10 @@ release yet, so everything since the project started is under **Unreleased**.
   ([#88](https://github.com/aaron-seq/CareerAgent/issues/88)).
 - Pipeline filters for text, location and source, with the full number of
   matches shown ([#74](https://github.com/aaron-seq/CareerAgent/issues/74)).
+- Emails you write yourself, without AI, and a place to record people who asked not
+  to be contacted.
+- Pay, warning signs and place on job and application cards, and skills from
+  accounting, sales, nursing and warehouse work.
 - Issue forms, a code of conduct, a development container and a workflow that
   drafts releases.
 
@@ -62,11 +66,14 @@ release yet, so everything since the project started is under **Unreleased**.
 - **CVs:** every saved CV can be restored
   ([#72](https://github.com/aaron-seq/CareerAgent/issues/72)), and the app says
   when a long CV was only partly read.
+- **Drafts:** the last edit and the chosen job are kept when you leave Draft
+  Studio.
 - **Autofill:** a field is filled only when its label, type and section agree
   ([#65](https://github.com/aaron-seq/CareerAgent/issues/65)), and your existing
   selections are kept ([#66](https://github.com/aaron-seq/CareerAgent/issues/66)).
 - **Screens:** text from postings, contacts and models is shown exactly as it was
-  written.
+  written, and each page opens at its top.
+- **Setup:** it can be run again after a missing Ubuntu package stopped it.
 - **Files:** a failed save leaves the previous file intact
   ([#89](https://github.com/aaron-seq/CareerAgent/issues/89),
   [#92](https://github.com/aaron-seq/CareerAgent/issues/92),

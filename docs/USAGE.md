@@ -59,6 +59,15 @@ counts from today, or from the reminder date if that is later. Notes that you
 have not saved stay in the form while you use other screens, but not after you
 close the browser.
 
+## Write to a contact
+
+Contact Finder suggests likely addresses, not confirmed ones. In **Draft Studio**,
+fill in **Sender identity + opt-out** and approve the draft; the app then saves it
+to Gmail and never sends it. If someone asks you to stop, enter their address
+under **Someone asked you to stop?** and choose **Record opt-out**. The app
+refuses later Gmail drafts to that address.
+[Outreach limits](OPERATIONS.md#outreach-limits) lists the other checks.
+
 ## Build a CV and improve its readiness
 
 In **Build or edit your CV**, enter your name and your actual skills, education,

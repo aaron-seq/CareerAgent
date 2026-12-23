@@ -2306,7 +2306,8 @@ def page_draft_studio():
 
     # Job selector
     job_titles = [
-        f"{job.title} at {job.company}" for job in st.session_state.selected_jobs
+        f"{job.title} at {job.company}" + (f" ({job.location})" if job.location else "")
+        for job in st.session_state.selected_jobs
     ]
     if not job_titles:
         st.error("No jobs selected")
