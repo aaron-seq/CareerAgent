@@ -35,3 +35,9 @@ def test_captions_are_not_faded_below_that_contrast():
 
 def test_a_local_app_offers_no_deploy_button():
     assert CONFIG["client"]["toolbarMode"] == "viewer"
+
+
+def test_a_local_app_talks_only_to_this_computer():
+    """Streamlit otherwise listens on every interface and reports usage."""
+    assert CONFIG["server"]["address"] == "localhost"
+    assert CONFIG["browser"]["gatherUsageStats"] is False
