@@ -93,6 +93,9 @@ _NOTHING = (None, None, None)
         ("€50.000,00", (50000, 50000, "EUR")),
         ("CHF 100'000", (100000, 100000, "CHF")),
         ("60 000 € - 70 000 €", (60000, 70000, "EUR")),
+        # The sign after the amount, as in Quebec: "K$" is no currency.
+        ("80k$", (80000, 80000, "USD")),
+        ("80 K$ - 100 K$ CAD", (80000, 100000, "CAD")),
         # Open-ended offers name one bound only.
         ("up to $120k", (None, 120000, "USD")),
         ("$80k+", (80000, None, "USD")),

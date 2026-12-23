@@ -20,7 +20,10 @@ _CODES = "USD GBP EUR CAD AUD INR NZD SGD HKD CHF JPY SEK NOK DKK PLN".split()
 _DOLLARS = {"US": "USD", "C": "CAD", "CA": "CAD", "A": "AUD", "NZ": "NZD"}
 _DOLLARS |= {"S": "SGD", "HK": "HKD"}
 _SYMBOLS = {"£": "GBP", "€": "EUR", "₹": "INR"}
-_CURRENCY = re.compile(rf"(?<![A-Z])[A-Z]{{0,3}}\$|[£€₹]|\b(?:{'|'.join(_CODES)})\b")
+# The "K" in "80K$" belongs to the amount.
+_CURRENCY = re.compile(
+    rf"(?<![A-Z])(?!K\$)[A-Z]{{1,3}}\$|[$£€₹]|\b(?:{'|'.join(_CODES)})\b"
+)
 
 _UNITS = {"K": 1e3, "L": 1e5, "LPA": 1e5, "LAKH": 1e5, "LAC": 1e5, "CRORE": 1e7}
 _AMOUNT = r"(\d+(?:[., '’]\d+)*)\s*(?:(K|LPA|LAKH|LAC|L|CRORE)S?\b)?"
