@@ -5,7 +5,6 @@ Local storage for drafts and export to JSON/ZIP
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import os
@@ -218,15 +217,11 @@ class LocalStorage:
             ]
         manifest += ["Contents:", *(f"  {arcname}" for arcname in sorted(entries))]
 
-        # Built in memory, so a failed write cannot leave a readable fragment.
-        archive = io.BytesIO()
-        with ZipFile(archive, "w") as zipf:
+        path = self._new_path("exports", name, ".zip")
+        with atomic_write(path) as target, ZipFile(target, "w") as zipf:
             zipf.writestr("README.txt", "\n".join(manifest) + "\n")
             for arcname in sorted(entries):
                 zipf.writestr(arcname, entries[arcname])
-        path = self._new_path("exports", name, ".zip")
-        with atomic_write(path) as target:
-            target.write(archive.getbuffer())
 
         return str(path)
 

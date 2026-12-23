@@ -334,11 +334,99 @@ def test_region_key_migration_agrees_with_the_app(monkeypatch, tmp_path):
     for row_id, location in enumerate(locations, start=1):
         _add_job(db, id=row_id, source="x", location=location, title="C++ Développeur")
 
+    names = [
+        *(
+            "C# Dev",
+            "Ｃ＋＋エンジニア",
+            "Инженер, Montréal",
+            "Ω Ⱥ Ⅱ",
+            "डेवलपर",
+            "Dev 営業",
+        ),
+        *(
+            "トヨタ Inc",
+            "«Ромашка»",
+            "The Co",
+            "Acme 株式会社",
+            "Société Générale",
+            "🚀",
+        ),
+    ]
+    for row_id, name in enumerate(names, start=101):
+        _add_job(db, id=row_id, source="x", title=name, company_name=name)
+
     command.upgrade(cfg, "8e41b7c03f9a")
     assert {row_id: key for row_id, (key, _) in _job_keys(db).items()} == {
         row_id: compute_dedup_key("C++ Développeur", "Acme Corp", location)
         for row_id, location in enumerate(locations, start=1)
+    } | {
+        row_id: compute_dedup_key(name, name)
+        for row_id, name in enumerate(names, start=101)
     }
+
+
+def test_shared_keys_and_company_row_of_other_scripts_are_separated(
+    monkeypatch, tmp_path
+):
+    db = tmp_path / "m.db"
+    cfg = _config(monkeypatch, db)
+    command.upgrade(cfg, "5d2f8a4c7b16")
+    for company in (
+        (1, "トヨタ", "", 1),
+        (2, "Acme Inc", "acme", 1),
+        (3, "The Co", "", 0),
+    ):
+        _run(
+            db,
+            "INSERT INTO company (id, name, normalized_name, blacklisted, created_at)"
+            " VALUES (?, ?, ?, ?, '2026-07-01 09:00:00.000000')",
+            *company,
+        )
+    jobs = [
+        (1, "C++ Developer", "Acme Corp", "c developer|acme|"),
+        (2, "C# Developer", "Acme Corp", "c developer|acme|"),
+        (3, "営業", "トヨタ", "||"),
+        (4, "開発", "ソニー", "||"),
+        (5, "Développeur", "Acme Corp", "d veloppeur|acme|"),
+    ]
+    for row_id, title, company, key in jobs:
+        _add_job(
+            db,
+            id=row_id,
+            source="lever",
+            source_id=str(row_id),
+            title=title,
+            company_name=company,
+            company_id=1 if key == "||" else 2,
+            dedup_key=key,
+        )
+        _add_application(db, row_id, row_id, key, row_id)
+    names = "SELECT id, normalized_name FROM company ORDER BY id"
+    old_names, old_keys = _run(db, names), _application_keys(db)
+
+    command.upgrade(cfg, "8e41b7c03f9a")
+    keys = {n: compute_dedup_key(title, company) for n, title, company, _ in jobs}
+    assert len(set(keys.values())) == 5 and keys[5] == "d veloppeur|acme|"
+    assert {row_id: key for row_id, (key, _) in _job_keys(db).items()} == keys
+    assert _application_keys(db) == keys
+    # The shared row becomes the row of the employer whose name it shows, so the
+    # employer listed as hidden stays hidden and can be shown again.
+    assert _run(db, names) == [(1, "トヨタ"), (2, "acme"), (3, "")]
+
+    command.downgrade(cfg, "5d2f8a4c7b16")
+    assert (_run(db, names), _application_keys(db)) == (old_names, old_keys)
+
+    reset_engine()
+    try:
+        facade.init_persistence()
+        with facade.get_session() as session:
+            assert facade.link_companies(session) == 1  # only ソニー moves
+        assert "ソニー" in {job["company"] for job in facade.top_jobs()}
+        assert "トヨタ" not in {job["company"] for job in facade.top_jobs()}
+        facade.unblacklist_company("トヨタ")
+        assert facade.blacklisted_companies() == ["Acme Inc"]
+    finally:
+        reset_engine()
 
 
 def test_stored_application_still_blocks_a_duplicate_after_the_app_upgrades(

@@ -50,3 +50,10 @@ negation and compound wording abstain for human review. The country metadata
 survives popup import/edit but does not count as an answered question. Selects
 are filled only on an explicit non-answer placeholder or no selection, so a
 candidate's first-option answer is preserved.
+
+Identity fields, 2026-12-23: name, email, phone, link and location fields follow
+the same rule as questions. Label, autocomplete, input type, name and section
+must agree that the field asks for this value about the candidate; otherwise it
+stays blank and is marked. A blank field costs seconds, a wrong name or address
+can be submitted unnoticed. The [extension guide](../../extension/README.md#when-a-field-is-left-blank)
+lists the rules.

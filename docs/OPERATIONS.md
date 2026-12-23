@@ -91,10 +91,14 @@ docker build --secret id=pip_ca_bundle,src=/path/to/trusted-ca-bundle.pem -t car
 
 ## Database and digest commands
 
-`alembic upgrade head` does the same upgrade by hand and is required for
-Postgres, which the app never migrates itself. It uses `DATABASE_URL` from the
-environment or `.env`. Postgres has no integration tests yet, so try it with a
-copy first.
+`alembic upgrade head` does the same upgrade by hand, but without writing a
+backup copy. It uses `DATABASE_URL` from the environment or `.env`.
+
+Postgres needs a driver that the locks do not include
+(`pip install "psycopg[binary]"`), and the app never upgrades it. If the app created the tables of an
+existing Postgres database, record its version once with
+`alembic stamp 3c90c531157f`, then run `alembic upgrade head`. Postgres has no
+integration tests yet, so back up the database and try it with a copy first.
 
 ```bash
 python -m scripts.send_digest --dry-run

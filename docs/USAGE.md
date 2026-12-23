@@ -20,30 +20,44 @@ trade-off.
 
 ## Your first application
 
-1. Browse **Job Discovery** to import a company careers page, query a job board,
-   or paste a description. Browsing and saving jobs work without an AI provider.
-2. In **Onboarding**, use the **Build or edit a CV** tab without connecting AI,
-   choose **Import PDF or text** after connecting a model, or choose
-   **Use a saved CV** above the tabs. Your
-   matches refresh when you switch profiles; resume checks and downloads work
-   offline.
-3. Open **Pipeline**, choose **Prepare application** on a posting, and tailor
-   your resume. Connect your chosen model when you want an email or cover letter.
-   Switching jobs preserves each job's edits separately.
-4. Review all claims and recipients before exporting. Contacts are optional;
-   a selected job can go directly to application materials. Use the posting link and
-   browser extension to fill the application, then review and submit yourself.
-   **Export & Logs** downloads a readable ZIP of local artifacts and selected database records. See [export limits](OPERATIONS.md#backups-and-exports).
+1. **Onboarding:** build a CV in the form, import one after connecting a model,
+   or choose **Use a saved CV**. Every saved CV can be restored.
+2. **Job Discovery:** read a careers page, search a job board or paste a
+   description.
+3. **Pipeline:** open a job and choose **Prepare application**.
+4. **Draft Studio:** check the reordered CV. For an email, choose
+   **Write it myself** or connect a model. Each job keeps its own edits.
+5. Check every claim, download what you need, then fill in and submit the
+   employer's form yourself. The [extension](../extension/README.md) can fill
+   Greenhouse, Lever and Ashby forms.
+6. Record the application in **Pipeline**.
 
-Adding the same job with the same CV again shows the existing application ID
-and status. This also applies when no CV is selected. A rejected or withdrawn
-application stays closed. If older records include both a closed application
-and an active one, the active one takes priority.
+## Find and compare jobs
 
-Each imported job shows its source and original posting link. SmartRecruiters
-imports follow later pages automatically, up to 250 jobs and 20 list pages by
-default. A partial-import notice identifies where to continue with the Pipeline
-import controls; requests stop if a provider repeats a page.
+**Pipeline** searches all saved jobs before it shows the first 25. Every word of
+**Search text** must appear in the title, company or description. The count
+above the list tells you how many jobs match.
+
+A score is an estimate from 0 to 100: 40 points for recognized skills that your
+CV also has, and 60 for similar wording. It does not predict a decision. Scores
+belong to one CV and one version of the posting, so the app withholds a score
+after either changes. Choose **Re-score matches** to update them.
+
+Openings in different places stay separate. The same job from two sources is
+shown once.
+
+SmartRecruiters boards are read up to 250 jobs at a time. If more remain, the
+notice tells you where to continue under **Import a company job board**.
+
+## Track applications
+
+Adding a job again with the same CV shows the existing application. A rejected or
+withdrawn application stays closed.
+
+An application marked **Applied** gets a follow-up reminder after a week. Snooze
+counts from today, or from the reminder date if that is later. Notes that you
+have not saved stay in the form while you use other screens, but not after you
+close the browser.
 
 ## Build a CV and improve its readiness
 
@@ -112,7 +126,9 @@ download remains available. The JSON and PDF contain readable personal data.
 Load `extension/` through Chrome's **Load unpacked**, open the downloaded JSON
 and paste it into **Import from CareerAgent** in the extension popup. Open the
 supported form and choose **Autofill this page**, then review every field and
-submit yourself. Unsupported/ambiguous questions need manual answers; hidden
+submit yourself. Unsupported/ambiguous questions need manual answers. An amber
+outline marks each of these, and each identity field left blank because its
+wording is unclear or about someone else, such as a referee's name. Hidden
 non-file fields are skipped. Opening a posting or downloading a profile does
 not change its application status.
 
@@ -121,9 +137,7 @@ not change its application status.
 Committed choices recover automatically after a browser refresh: the active
 saved CV, selected DB-backed jobs, contacts, preferences and last page. AI/OAuth
 clients, credentials, unsent drafts and approval state do not recover. Reconnect
-your chosen model when needed, and use **Re-score matches** after restoring a
-CV because stored discovery scores have no CV provenance. Draft Studio resume
-checks still use the active profile.
+your chosen model when needed.
 
 The recovery file is encrypted beside your local artifacts. If it cannot be
 read, the app explains the failure and preserves it. Fix the key/storage first,

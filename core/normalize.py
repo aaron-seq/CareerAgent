@@ -39,7 +39,11 @@ _COMPANY_SUFFIXES = {
     "bv",
     "the",
 }
-
+# A letter outside the Latin blocks (and outside symbols such as "Ⅱ" or "™").
+# Only text that has one is folded; Latin text keeps the keys already stored.
+_OTHER_SCRIPT = re.compile(
+    r"[^\W\d_\u0000-\u036f\u1d00-\u1eff\u2000-\u2bff\u2c60-\u2c7f\ufb00-\ufb06]"
+)
 
 # Phrases meaning "from anywhere"; what is left of the text is the region, if any.
 _REMOTE = re.compile(
@@ -110,15 +114,26 @@ def _fold(text: str) -> str:
 
 
 def normalize_company_name(name: str) -> str:
-    """Lowercase, strip punctuation and common corporate suffixes."""
-    cleaned = _clean(name or "")
-    tokens = [t for t in cleaned.split(" ") if t and t not in _COMPANY_SUFFIXES]
-    return " ".join(tokens)
+    """Lowercase, strip punctuation and common corporate suffixes.
+
+    A name in another script, of which nothing would be left, is kept.
+    """
+    name = name or ""
+    for text in (_clean(name), _fold(name) if _OTHER_SCRIPT.search(name) else ""):
+        if words := [w for w in text.split() if w not in _COMPANY_SUFFIXES]:
+            return " ".join(words)
+    return ""
 
 
 def normalize_title(title: str) -> str:
-    """Lowercase job title with punctuation collapsed."""
-    return _clean(title or "")
+    """Lowercase job title with punctuation collapsed.
+
+    "C++" and "C#" are written out, since the signs would be lost and leave "C".
+    """
+    title = title or ""
+    text = re.sub(r"(?<=[a-zａ-ｚ])[+＋]{2}", "plusplus", title.lower())
+    text = re.sub(r"(?<![a-zａ-ｚ])([a-zａ-ｚ])[#＃♯]", r"\1sharp", text)
+    return _fold(text) if _OTHER_SCRIPT.search(title) else _clean(text)
 
 
 def normalize_location(location: str | None) -> str:
