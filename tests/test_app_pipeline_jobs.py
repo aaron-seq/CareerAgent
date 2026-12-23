@@ -338,3 +338,48 @@ def test_a_pasted_job_that_was_saved_but_not_scored_says_which(
     [warning] = [item.value for item in app.warning]
     assert "could not be updated" in warning
     assert facade.search_jobs()["available"] == 1
+
+
+# -- Adding to the pipeline ------------------------------------------------- #
+
+
+@pytest.mark.parametrize("with_cv", [True, False])
+def test_a_job_that_is_already_tracked_says_where_to_find_it(
+    temp_db, tmp_path, with_cv
+):
+    job_id = facade.persist_manual_job(_job())
+    cv_id = facade.persist_cv(PYTHON_CV) if with_cv else None
+    app_id = facade.add_to_pipeline(job_id, cv_id)["application_id"]
+    facade.advance_application(app_id, "applied")
+    state = {"cv_profile": PYTHON_CV, "cv_id": cv_id} if with_cv else {}
+    app = _app(tmp_path, **state)
+    app.button(key=f"track_{job_id}").click().run()
+    assert not app.exception
+    [warning] = [item.value for item in app.warning if "track" in item.value]
+    assert f"#{app_id}" in warning and "applied" in warning
+    assert "Application detail" in warning
+    assert ("with this CV" in warning) is with_cv
+    assert "duplicate:" not in warning
+
+
+def test_a_blocked_company_is_explained(temp_db, tmp_path):
+    job_id = facade.persist_manual_job(_job())
+    app = _app(tmp_path)
+    facade.blacklist_company("Example")  # in another window; this page is older
+    app.button(key=f"track_{job_id}").click().run()
+    assert not app.exception
+    [warning] = [item.value for item in app.warning]
+    assert "blocked" in warning and "blacklisted:" not in warning
+
+
+def test_an_application_that_was_not_stored_is_not_confirmed(
+    temp_db, tmp_path, monkeypatch
+):
+    job_id = facade.persist_manual_job(_job())
+    app = _app(tmp_path)
+    monkeypatch.setattr(facade, "add_to_pipeline", Mock(side_effect=OSError("raw")))
+    app.button(key=f"track_{job_id}").click().run()
+    assert not app.exception
+    [warning] = [item.value for item in app.warning]
+    assert "not added" in warning and "database" in warning
+    assert not any("Added" in item.value for item in app.success)

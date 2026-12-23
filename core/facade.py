@@ -753,7 +753,7 @@ def add_to_pipeline(job_id: int, cv_profile_id: int | None = None) -> dict[str, 
     with get_session() as session:
         job = JobRepository(session).get(job_id)
         if job is None:
-            return {"ok": False, "error": "job not found"}
+            return {"ok": False, "error": "This posting is no longer available."}
         try:
             app = TrackingService(session).create_application(job, cv_profile_id)
             return {"ok": True, "application_id": app.id, "status": app.status.value}

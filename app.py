@@ -2998,6 +2998,29 @@ def _render_followups():
             )
 
 
+def _track_job(job_id: int) -> None:
+    """Start tracking a job, or say where it is already tracked."""
+    cv_id = st.session_state.cv_id
+    result = _attempt("Adding a job", facade.add_to_pipeline, job_id, cv_id)
+    card = f"job_{job_id}"
+    if result["ok"]:
+        _flash("Added to pipeline (Saved).", slot=card)
+    elif result.get("application_id"):
+        with_cv = "" if cv_id is None else " with this CV"
+        _flash(
+            f"You already track this job{with_cv}: application "
+            f"#{result['application_id']} is {result['status']}. Its notes and dates "
+            "are under Application detail below.",
+            "warning",
+            card,
+        )
+    elif result["error"].startswith("blacklisted"):
+        # Blocked jobs are not listed, so there is no card to say it on.
+        _flash("This job was not added: you blocked its company.", "warning", "matches")
+    else:
+        _flash(f"This job was not added. {result['error']}", "warning", card)
+
+
 def _render_job_filters(sources: list[str]) -> None:
     """The filter controls. Their values are read from session state."""
     f1, f2, f3 = st.columns(3)
@@ -3201,13 +3224,12 @@ def _render_job_matches() -> None:
             if job["missing"]:
                 st.warning("Missing: " + ", ".join(job["missing"][:12]))
             _render_apply_target(job["id"], "View posting")
-            if st.button("Add to pipeline", key=f"track_{job['id']}"):
-                res = facade.add_to_pipeline(job["id"], st.session_state.cv_id)
-                if res["ok"]:
-                    _flash("Added to pipeline (Saved).", slot=f"job_{job['id']}")
-                    _rerun()
-                else:
-                    st.warning(res["error"])
+            st.button(
+                "Add to pipeline",
+                key=f"track_{job['id']}",
+                on_click=_track_job,
+                args=(job["id"],),
+            )
             _render_flash(f"job_{job['id']}")
             st.button(
                 "Prepare application",
