@@ -3,8 +3,8 @@
 target-version = "py311"
 line-length = 88
 # Markdown is prose: its fenced snippets are illustrative fragments, and
-# ruff >=0.16 reformats them (wrongly - it rewrote a kwarg as a tuple in
-# docs/SECURITY_AUDIT.md). Docs are not a formatting target.
+# ruff >=0.16 reformats them (wrongly - it rewrote a kwarg as a tuple).
+# Docs are not a formatting target.
 extend-exclude = ["careeragent_data", "*.md"]
 
 [tool.ruff.lint]
