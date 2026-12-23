@@ -151,6 +151,36 @@ def test_regeneration_replaces_existing_editor_values(temp_db, tmp_path, monkeyp
     assert _area(app, "Body").value == "Regenerated body"
 
 
+def test_the_chosen_job_stays_chosen_after_visiting_other_pages(temp_db, tmp_path):
+    app = _draft_studio(tmp_path)
+    app.selectbox(key="draft_job_selection").set_value(1).run()
+    app.button(key="nav_discovery").click().run()
+    app.button(key="nav_draft").click().run()
+    assert app.selectbox(key="draft_job_selection").value == 1
+
+    # Removing the job above it must not hand its place to another job.
+    app.button(key="nav_discovery").click().run()
+    app.button(key="remove_0").click().run()
+    app.button(key="nav_draft").click().run()
+    assert not app.exception
+    assert any("Beta" in item.value for item in app.markdown)
+    assert app.selectbox(key="draft_job_selection").value == 0
+
+
+def test_removing_a_later_or_the_chosen_job_leaves_a_usable_choice(temp_db, tmp_path):
+    jobs = [JobPosting(title="Engineer", company=name) for name in "ABC"]
+    for chosen, removed, expected in ((1, 2, "B"), (1, 1, "A"), (2, 0, "C")):
+        app = _draft_studio(tmp_path)
+        app.session_state["selected_jobs"] = list(jobs)
+        app.run()
+        app.selectbox(key="draft_job_selection").set_value(chosen).run()
+        app.button(key="nav_discovery").click().run()
+        app.button(key=f"remove_{removed}").click().run()
+        app.button(key="nav_draft").click().run()
+        assert not app.exception
+        assert f"**Company:** {expected}" in [item.value for item in app.markdown]
+
+
 def test_cover_and_tailored_resume_stay_with_their_job(temp_db, tmp_path, monkeypatch):
     covers = Mock(
         side_effect=[

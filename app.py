@@ -458,6 +458,7 @@ init_session_state()
 # keeps what someone typed or chose while they look at another page.
 _KEPT_WIDGETS = (
     "application_detail",
+    "draft_job_selection",
     "import_cv_text",
     "discovery_mode",
     "careers_url",
@@ -2084,6 +2085,11 @@ def page_discovery():
             with col2:
                 if st.button("Remove", key=f"remove_{i}"):
                     st.session_state.selected_jobs.pop(i)
+                    chosen = st.session_state.get("draft_job_selection", 0)
+                    if i <= chosen:  # the job chosen in Draft Studio moves up
+                        st.session_state.draft_job_selection = (
+                            chosen - 1 if i < chosen else 0
+                        )
                     _rerun()
 
         if st.button(
