@@ -83,7 +83,8 @@ CI audits each resolved test graph against the real PyPI advisory feed, with the
 scanner running on Python 3.11. The resolved files encode each target's package
 versions, so auditing does not re-resolve them against the scanner's interpreter.
 It preserves JSON reports and fails on findings or collection/feed errors.
-There are no ignored advisory IDs. To repeat the same audit locally:
+One advisory is ignored until a [fixed date](#security-driven-compatibility-change).
+The commands below ignore nothing, so they still report it:
 
 ```bash
 python3.11 -m venv /tmp/careeragent-audit
@@ -117,8 +118,11 @@ are lxml and primp; curl-cffi and orjson are gone.
 
 Pillow 13.0.0 still fails the audit for CVE-2026-137940 (ImageMath division or
 modulo by -1) because no fixed release exists. Neither the application nor any
-other locked package imports `PIL.ImageMath`. The gate stays red, without an
-ignore entry, until Pillow publishes a fix or the owner decides otherwise.
+other locked package imports `PIL.ImageMath`. The owner accepted an exception for
+this one advisory on 2026-12-23, so that a new advisory is noticed and the
+container check runs. It is set in `.github/workflows/ci.yml` and ends by itself:
+after **2027-01-31** the audit fails on it again. Remove it as soon as the locks
+use a fixed release ([#119](https://github.com/aaron-seq/CareerAgent/issues/119)).
 
 The [2026-11-02 retry](https://github.com/aaron-seq/CareerAgent/issues/101)
 raises the existing pypdf/pyasn1 source floors and six runtime/test locks to
