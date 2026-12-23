@@ -1,0 +1,68 @@
+"""The one-command setup picks a reviewed lock where one exists."""
+
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import setup
+
+
+@pytest.mark.parametrize("version", setup.SUPPORTED)
+@pytest.mark.parametrize("runtime", [False, True])
+def test_linux_x86_uses_an_existing_hash_checked_lock(version, runtime):
+    args = setup.install_args(version, "Linux", "x86_64", runtime)
+
+    assert "--require-hashes" in args
+    assert (setup.ROOT / args[-1]).is_file()
+
+
+@pytest.mark.parametrize(
+    ("system", "machine"),
+    [("Darwin", "arm64"), ("Windows", "AMD64"), ("Linux", "aarch64")],
+)
+def test_platforms_without_a_reviewed_lock_resolve_requirements(system, machine):
+    args = setup.install_args((3, 12), system, machine, runtime=False)
+
+    assert "--require-hashes" not in args
+    assert (setup.ROOT / args[-1]).name == "requirements-test.txt"
+
+
+def test_unsupported_python_stops_before_creating_anything(monkeypatch, capsys):
+    monkeypatch.setattr(setup.sys, "version_info", SimpleNamespace(major=3, minor=10))
+    monkeypatch.setattr(setup.venv, "create", lambda *a, **k: pytest.fail("created"))
+
+    assert setup.main([]) == 1
+    assert "3.11, 3.12 or 3.13" in capsys.readouterr().err
+
+
+def test_existing_environment_for_another_python_is_kept(monkeypatch, tmp_path, capsys):
+    python = tmp_path / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(setup, "ROOT", tmp_path)
+    monkeypatch.setattr(setup.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        setup.subprocess,
+        "run",
+        lambda command, **k: subprocess.CompletedProcess(command, 0, "3.9\n", ""),
+    )
+
+    assert setup.main([]) == 1
+    assert "Remove or rename .venv" in capsys.readouterr().err
+    assert python.exists()
+
+
+def test_failed_install_is_reported(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(setup, "ROOT", tmp_path)
+    monkeypatch.setattr(setup.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(
+        setup.subprocess,
+        "run",
+        lambda command, **k: subprocess.CompletedProcess(command, 2),
+    )
+
+    assert setup.main([]) == 2
+    captured = capsys.readouterr()
+    assert "Installation failed" in captured.err
+    assert "Ready" not in captured.out
