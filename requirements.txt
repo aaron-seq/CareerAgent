@@ -5,17 +5,19 @@ pydantic>=2.14.1,<3.0.0
 python-dotenv>=1.0.0,<2.0.0
 
 # LLM integration
-requests>=2.31.0,<3.0.0
+requests>=2.34.2,<3.0.0
 
 # PDF processing (pypdf is the maintained successor to the deprecated PyPDF2;
 # floor set to the release tested here, which carries the recent security fixes)
-pypdf>=6.21.4,<7.0.0
+pypdf>=7.2.0,<8.0.0
 pdfplumber>=0.10.3,<1.0.0
 
 # Web search and scraping
-duckduckgo-search>=4.1.1,<6.0.0
+# 8.0.5 is the last release that queries DuckDuckGo: 8.1.x sends every text
+# search to Bing. It no longer needs orjson, whose advisories have no fix.
+duckduckgo-search>=8.0.5,<8.1.0
 beautifulsoup4>=4.12.2,<5.0.0
-dnspython>=2.6.1,<3.0.0
+dnspython>=2.9.2,<3.0.0
 
 # Gmail API integration
 # Security floor for the ASN.1 dependency already required by Google auth.
@@ -36,7 +38,7 @@ pillow>=13.0.0,<14.0.0
 sqlmodel>=0.0.14,<1.0.0
 SQLAlchemy>=2.1.4,<3.0.0
 alembic>=1.13.0,<2.0.0
-cryptography>=42.0.0
+cryptography>=50.0.2
 
 # Job ingestion + matching (Phases 2-5)
 httpx>=0.28.1,<1.0.0

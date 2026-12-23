@@ -51,7 +51,3 @@ class WhatsAppClient:
 
         # Phone should be 10-15 digits (country code + number)
         return 10 <= len(clean) <= 15
-
-    def format_phone_number(self, phone: str) -> str:
-        """Format phone number for WhatsApp (remove special chars)"""
-        return "".join(filter(str.isdigit, phone))

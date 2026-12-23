@@ -7,6 +7,10 @@ Docker and the daily digest use the Python 3.11 runtime graph. A test graph
 includes its identical runtime versions plus test/lint/type tools. The isolated
 security scanner has a separate Python 3.11 graph.
 
+The 3.11 application and test graphs need **Python 3.11.5 or newer**: the fixed
+Soup Sieve releases exclude 3.11.0-3.11.4. A source installation still resolves
+there, but only to Soup Sieve releases with known advisories.
+
 Install in a fresh virtual environment, selecting its interpreter minor:
 
 ```bash
@@ -36,15 +40,16 @@ virtual environment if needed (`python -m pip install uv==0.12.23`). From the
 repository root:
 
 ```bash
-for minor in 3.11 3.12 3.13; do
-  target="${minor//./}"
-  uv pip compile requirements.txt --python-version "$minor" \
+for target in 311 312 313; do
+  # 3.11 alone means 3.11.0, which excludes the fixed Soup Sieve releases.
+  case "$target" in 311) version=3.11.5 ;; *) version="3.${target#3}" ;; esac
+  uv pip compile requirements.txt --python-version "$version" \
     --python-platform x86_64-manylinux_2_28 --only-binary=:all: \
     --generate-hashes --no-annotate \
     -o "requirements/locks/runtime-py${target}.txt"
   uv pip compile requirements-test.txt \
     -c "requirements/locks/runtime-py${target}.txt" \
-    --python-version "$minor" --python-platform x86_64-manylinux_2_28 \
+    --python-version "$version" --python-platform x86_64-manylinux_2_28 \
     --only-binary=:all: --generate-hashes --no-annotate \
     -o "requirements/locks/test-py${target}.txt"
 done
@@ -54,7 +59,8 @@ uv pip compile requirements-audit.txt --python-version 3.11 \
 ```
 
 Existing output files are version preferences, so this refresh retains valid
-pins. For a reviewed upgrade, append `--upgrade-package PACKAGE` to the runtime
+pins. For a reviewed upgrade, append `--upgrade-package PACKAGE` (or
+`PACKAGE==VERSION` for the smallest fix) to the runtime
 compile command for each minor, then regenerate test graphs. Update an exact
 source pin first when changing a test/tool dependency. Use `--upgrade` only for
 an explicitly reviewed full refresh. Review the diff, install each graph in a
@@ -99,6 +105,20 @@ still require a reviewed lock refresh. Automatic regeneration of these custom
 compiled files is not assumed.
 
 ## Security-driven compatibility change
+
+The 2026-12-23 refresh clears six of the seven packages failing the audit with
+the smallest fixed releases: dnspython 2.9.2, oauthlib 4.0.1, opentelemetry-api
+1.45.2, pypdf 7.2.0 and Soup Sieve 4.0. orjson has no fixed release and was only
+required by duckduckgo-search 5.3.1; 8.0.5 no longer needs it. Do not raise that
+package past 8.0.x: 8.1.0 and 8.1.1 send every text search to Bing regardless of
+the requested backend. The project continues as `ddgs`, a multi-engine search
+library, so moving to it is a separate reviewed change. New transitive packages
+are lxml and primp; curl-cffi and orjson are gone.
+
+Pillow 13.0.0 still fails the audit for CVE-2026-137940 (ImageMath division or
+modulo by -1) because no fixed release exists. Neither the application nor any
+other locked package imports `PIL.ImageMath`. The gate stays red, without an
+ignore entry, until Pillow publishes a fix or the owner decides otherwise.
 
 The [2026-11-02 retry](https://github.com/aaron-seq/CareerAgent/issues/101)
 raises the existing pypdf/pyasn1 source floors and six runtime/test locks to

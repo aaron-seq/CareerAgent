@@ -59,7 +59,7 @@ It never invents experience on your CV, and only you press submit.**
 
 ## Quick start
 
-You need Git and Python 3.11, 3.12 or 3.13.
+You need Git and Python 3.11 (3.11.5 or newer), 3.12 or 3.13.
 
 **1. Get the code**
 
@@ -242,7 +242,7 @@ does none of these.
 
 | Problem | What to do |
 | --- | --- |
-| `CareerAgent needs Python 3.11, 3.12 or 3.13` | Run setup with one of them, for example `python3.12 -m scripts.setup --runtime`. |
+| `CareerAgent needs Python 3.11.5 or newer` | Run setup with a supported version, for example `python3.12 -m scripts.setup --runtime`. |
 | `.venv uses Python …` | The folder belongs to another Python version. Rename or remove `.venv`, then run setup again. |
 | `Port 8501 is already in use` | Add `--server.port 8502` to the start command. |
 | **Connect AI** says the model is unavailable | Start Ollama and run `ollama pull llama3.1:8b`, or choose a model you already have. |

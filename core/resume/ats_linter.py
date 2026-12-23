@@ -3,8 +3,7 @@ ATS-friendliness linter.
 
 Flags the layout/content choices that trip up applicant-tracking systems:
 tables/columns, header/footer contact info, images/icons, emojis, non-standard
-section headings, and missing essentials. Evidence-based rules from
-docs/RESEARCH.md (section D).
+section headings, and missing essentials.
 
 Works on the structured :class:`CVProfile` plus, when available, the raw
 extracted text (which reveals layout artifacts like column whitespace or

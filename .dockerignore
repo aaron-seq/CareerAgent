@@ -41,8 +41,11 @@ temp_cv_*.pdf
 docs/
 tests/
 extension/
+.devcontainer/
 ARCHITECTURE.md
+CHANGELOG.md
 CLAUDE.md
+CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 PROGRESS.md
 ROADMAP.md

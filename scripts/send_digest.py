@@ -8,6 +8,9 @@ and sends nothing -- safe for CI. To deliver, set the relevant env vars:
     TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   -> Telegram
     DISCORD_WEBHOOK_URL                    -> Discord
 
+Match scores refer to the CV of the last re-score in the app. A posting that
+changed since then is listed without a score.
+
 Usage:
     python -m scripts.send_digest --dry-run
     python -m scripts.send_digest --limit 15
@@ -25,6 +28,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from core.alerting import DiscordEmitter, TelegramEmitter, build_digest
 from core.db import get_session, init_db
 from core.db.repository import JobRepository
+from core.matching import last_scored_cv, stale_scores
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -50,7 +54,8 @@ def main(argv: list[str] | None = None) -> int:
         init_db()
         with get_session() as session:
             rows = JobRepository(session).list(include_duplicates=False)
-            digest = build_digest(rows, limit=args.limit)
+            stale = stale_scores(rows, last_scored_cv(rows))
+            digest = build_digest(rows, limit=args.limit, stale=stale)
     except (SQLAlchemyError, ValueError, ImportError) as exc:
         print(
             "Cannot read the job database. Check DATABASE_URL, database permissions, "

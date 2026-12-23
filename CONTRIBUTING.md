@@ -15,7 +15,7 @@ security problems [privately](SECURITY.md).
 
 ## Development setup
 
-You need Git, Python 3.11, 3.12 or 3.13, and Node.js for the extension tests.
+You need Git, Python 3.11 (3.11.5 or newer), 3.12 or 3.13, and Node.js for the extension tests.
 Fork the repository, clone your fork, then run:
 
 ```bash

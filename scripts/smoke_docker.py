@@ -27,7 +27,7 @@ from core.storage import LocalStorage
 
 assert os.geteuid() != 0
 root = Path('/app')
-for relative in ('docs', 'tests', 'extension', '.github', 'ARCHITECTURE.md', 'CLAUDE.md', 'CONTRIBUTING.md', 'PROGRESS.md', 'ROADMAP.md', 'requirements-test.txt', 'requirements-audit.txt'):
+for relative in ('docs', 'tests', 'extension', '.github', '.devcontainer', 'ARCHITECTURE.md', 'CHANGELOG.md', 'CLAUDE.md', 'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md', 'PROGRESS.md', 'ROADMAP.md', 'requirements-test.txt', 'requirements-audit.txt'):
     assert not (root / relative).exists(), f'Maintenance content shipped: {relative}'
 assert not list((root / 'requirements/locks').glob('test-*.txt'))
 assert not list((root / 'requirements/locks').glob('audit-*.txt'))
@@ -110,37 +110,26 @@ def main(argv: list[str] | None = None) -> int:
         # A replacement container must decrypt the same file and DB record with
         # the generated key retained on the volume.
         _docker("run", "--rm", *runtime, args.image, "python", "-c", PERSISTENCE_SMOKE)
-        _docker("run", "--detach", *runtime, args.image)
+        # Probe with the image's own health check, only more often.
+        _docker("run", "--detach", "--health-interval", "1s", *runtime, args.image)
         for _ in range(30):
-            if (
-                _docker(
-                    "inspect", "--format", "{{.State.Running}}", name
-                ).stdout.strip()
-                != "true"
-            ):
+            state = _docker(
+                "inspect",
+                "--format",
+                "{{.State.Running}} {{.State.Health.Status}}",
+                name,
+            ).stdout.split()
+            if state[0] != "true":
                 print(
                     "Application container stopped before becoming healthy.",
                     file=sys.stderr,
                 )
                 return 1
-            try:
-                result = _docker(
-                    "exec",
-                    name,
-                    "curl",
-                    "--fail",
-                    "--silent",
-                    "--max-time",
-                    "2",
-                    "http://127.0.0.1:8501/_stcore/health",
+            if state[1] == "healthy":
+                print(
+                    "Docker screens, encrypted persistence, non-root runtime, and Streamlit health passed."
                 )
-                if result.stdout.strip() == "ok":
-                    print(
-                        "Docker screens, encrypted persistence, non-root runtime, and Streamlit health passed."
-                    )
-                    return 0
-            except subprocess.CalledProcessError:
-                pass  # Streamlit may still be starting.
+                return 0
             time.sleep(1)
         print("Streamlit did not become healthy within 30 probes.", file=sys.stderr)
         return 1

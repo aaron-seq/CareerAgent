@@ -81,6 +81,14 @@ class JobSource(ABC):
         return resp.json()
 
 
+def _describe(exc: Exception) -> str:
+    """Explain a failed fetch without its URL, whose query can hold an API key."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        return f"HTTP {response.status_code} from {exc.request.url.host}"
+    return str(exc) or type(exc).__name__
+
+
 @dataclass
 class IngestionResult:
     source: str
@@ -109,7 +117,7 @@ class IngestionService:
         try:
             fetched = source.fetch(client, **params)
         except Exception as exc:  # network / parse failures isolated per source
-            result.errors.append(f"{source.source}: {exc}")
+            result.errors.append(f"{source.source}: {_describe(exc)}")
             return result
         finally:
             if owns_client:

@@ -9,10 +9,9 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, Mapping, Optional, Type
+from typing import Any, Dict, Mapping, Optional
 
 import requests
-from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -181,20 +180,6 @@ class LocalLLMClient:
         if not isinstance(parsed, dict):
             raise ValueError("Expected a JSON object from the model.")
         return response[start : start + end]
-
-    def generate_with_schema(
-        self, prompt: str, schema_model: Type[BaseModel], temperature: float = 0.3
-    ) -> BaseModel:
-        """Generate response and validate against Pydantic schema"""
-        json_response = self.generate_json(prompt, temperature)
-
-        try:
-            validated = schema_model(**json_response)
-            return validated
-        except Exception as e:
-            raise Exception(
-                f"Response validation failed: {str(e)}\nResponse: {json_response}"
-            )
 
 
 # Default free-tier cloud endpoint. Groq is OpenAI-compatible and serves the

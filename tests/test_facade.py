@@ -67,7 +67,7 @@ def test_ingest_score_and_top_jobs(temp_db):
     assert result.upserted == 2
 
     facade.refresh_matches(_cv())
-    jobs = facade.top_jobs()
+    jobs = facade.top_jobs(cv=_cv())
     assert jobs[0]["title"] == "Machine Learning Engineer"  # best match first
     assert jobs[0]["score"] >= jobs[-1]["score"]
     assert "python" in jobs[0]["matched"]

@@ -235,7 +235,7 @@ def test_candidate_journey_through_the_facade(temp_db):
         result = facade.ingest_ats("greenhouse", "stripe", "Stripe", client=client)
     assert result.upserted == 1
     facade.refresh_matches(cv)
-    job = facade.top_jobs()[0]
+    job = facade.top_jobs(cv=cv)[0]
     assert job["score"] is not None
 
     # 2. Save it, with the CV it was matched against.

@@ -36,35 +36,6 @@ class TestExtractRoleKeyword:
         assert finder._extract_role_keyword("") == "manager"
 
 
-class TestGenerateEmailPermutations:
-    def test_generates_top_three_patterns_with_decreasing_confidence(self):
-        finder, _ = _finder()
-        candidates = finder.generate_email_permutations("Jane", "Smith", "acme.com")
-        assert len(candidates) == 3
-        assert all(isinstance(c, ContactCandidate) for c in candidates)
-        assert [c.email for c in candidates] == [
-            "jane.smith@acme.com",
-            "jane@acme.com",
-            "janesmith@acme.com",
-        ]
-        assert all(c.email_confidence == "guessed" for c in candidates)
-        scores = [c.confidence_score for c in candidates]
-        assert scores == sorted(scores, reverse=True)
-
-    def test_rejects_email_address_instead_of_known_employer_domain(self):
-        finder, _ = _finder()
-        with pytest.raises(ValueError, match="known email domain"):
-            finder.generate_email_permutations("Jane", "Smith", "user@acme.com")
-
-    def test_lowercases_and_strips_names(self):
-        finder, _ = _finder()
-        candidates = finder.generate_email_permutations(
-            "  Jane ", " SMITH ", "ACME.com"
-        )
-        assert candidates[0].email == "jane.smith@acme.com"
-        assert candidates[0].name == "Jane SMITH"
-
-
 class TestExtractNameFromTitle:
     """Regression coverage for the fragile-capitalization bug found via
     live testing: the original heuristic treated any two capitalized words

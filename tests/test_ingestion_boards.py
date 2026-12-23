@@ -418,7 +418,7 @@ def test_recruitee_maps_offer_with_inline_description():
 @respx.mock
 def test_recruitee_bad_slug_raises_http_error():
     """A wrong slug is a JSON 404 from the wildcard host -- not the DNS
-    failure RESEARCH.md used to claim."""
+    failure this project once documented."""
     respx.get("https://nosuchco.recruitee.com/api/offers/").mock(
         return_value=httpx.Response(404, json={"error": "Not Found"})
     )
