@@ -1,0 +1,36 @@
+name: Unanswered questions
+
+# Only issues and pull requests a maintainer labeled "needs-info" are touched.
+# Everything else stays open however old it is.
+on:
+  schedule:
+    - cron: "41 6 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stale:
+    name: Follow up on needs-info
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          only-labels: needs-info
+          stale-issue-label: stale
+          stale-pr-label: stale
+          exempt-issue-labels: security
+          days-before-stale: 45
+          days-before-close: 30
+          stale-issue-message: >
+            We still need the details asked for above to continue. A reply keeps
+            this open; otherwise it closes in 30 days and can be reopened later.
+          stale-pr-message: >
+            This is waiting for the changes or details asked for above. A reply
+            keeps it open; otherwise it closes in 30 days and can be reopened later.
+          operations-per-run: 30

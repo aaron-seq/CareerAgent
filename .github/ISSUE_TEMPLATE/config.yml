@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Roadmap
-    url: https://github.com/aaron-seq/CareerAgent/blob/main/ROADMAP.md
-    about: The phased delivery plan and acceptance criteria.
-  - name: Contributing guide
-    url: https://github.com/aaron-seq/CareerAgent/blob/main/CONTRIBUTING.md
-    about: How to set up, develop, and submit changes.
+  - name: Security problem
+    url: https://github.com/aaron-seq/CareerAgent/blob/main/SECURITY.md
+    about: Report it privately. Please do not open a public issue with details.
+  - name: Usage guide
+    url: https://github.com/aaron-seq/CareerAgent/blob/main/docs/USAGE.md
+    about: CV builder, application answers, autofill and recovery.

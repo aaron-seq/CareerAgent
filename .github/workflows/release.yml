@@ -1,0 +1,26 @@
+name: Draft release
+
+# Pushing a version tag prepares a draft. A maintainer reviews and publishes it.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    name: Prepare draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the draft release
+    steps:
+      - name: Create draft with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --repo "$REPO" --verify-tag --draft \
+            --title "$TAG" --generate-notes
