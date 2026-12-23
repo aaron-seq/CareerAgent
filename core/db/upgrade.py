@@ -157,7 +157,10 @@ def bring_to_head(url: URL, path: Path) -> None:
     finds the work done.
     """
     engine = create_engine(
-        url, poolclass=NullPool, connect_args={"timeout": _LOCK_TIMEOUT_SECONDS}
+        url,
+        poolclass=NullPool,
+        connect_args={"timeout": _LOCK_TIMEOUT_SECONDS},
+        hide_parameters=True,  # a failure's text is shown and gets reported
     )
     head = _script().get_current_head()
     assert head is not None
