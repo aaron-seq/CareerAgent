@@ -9,7 +9,7 @@ write unless `CAREERAGENT_ENCRYPTION_KEY` is supplied. Keep this key stable and
 back it up with `careeragent.db` and `careeragent_data/`; losing it makes
 encrypted data unreadable and changes suppression-list hashes. Deployment
 operators can supply a managed key instead. See [`.env.example`](../.env.example) for supported
-settings and [the current audit](SECURITY_AUDIT.md) for remaining risks.
+settings and the [security policy](../SECURITY.md) for remaining risks.
 
 ZIP exports are readable personal data, not a replacement for that backup.
 They include local artifacts, saved CVs, jobs, application records and workspace
@@ -30,7 +30,7 @@ a populated database or generate a replacement key during an upgrade.
 
 The container and Compose configuration support local self-hosting. Shared
 hosting still needs authentication, user isolation, and the security work
-listed in [the audit](SECURITY_AUDIT.md).
+listed in the [security policy](../SECURITY.md).
 
 ### Docker
 

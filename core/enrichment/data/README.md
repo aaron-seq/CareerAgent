@@ -37,7 +37,7 @@ Expected filenames (override with env vars):
 
 `company_signals.csv` has no official bulk source — supply it only from data you
 are licensed to use. Glassdoor's terms prohibit scraping (see
-`docs/RESEARCH.md`).
+[job sources](../../../docs/JOB_SOURCES.md)).
 
 Downloaded datasets are gitignored: they are large and their licences generally
 do not permit redistribution.

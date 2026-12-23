@@ -1,6 +1,22 @@
 # Using CareerAgent
 
-[Overview](../README.md) | [Operations and recovery](OPERATIONS.md) | [Extension reference](../extension/README.md)
+[Overview](../README.md) | [Operations and recovery](OPERATIONS.md) | [Job sources](JOB_SOURCES.md) | [Extension reference](../extension/README.md)
+
+## Connect an AI model
+
+You need a model only to import a PDF or text CV and to write drafts. Everything
+else works without one.
+
+| | Local (Ollama) | Cloud (Groq) |
+| --- | --- | --- |
+| Where your CV text goes | Stays on your computer | Sent to Groq |
+| Setup | Install [Ollama](https://ollama.com), then run `ollama pull llama3.1:8b` | Copy `.env.example` to `.env` and set `GROQ_API_KEY` |
+| Limits | Slow without a capable computer | The provider's free-tier rate limits |
+
+Open **AI settings** in the sidebar, choose the provider and model, then choose
+**Connect AI**. Changing either one disconnects the previous model.
+[ADR 0005](adr/0005-cloud-llm-provider-for-pii-work.md) explains the privacy
+trade-off.
 
 ## Your first application
 
@@ -71,8 +87,7 @@ only when you have it.
 PDF exports use bundled offline fonts and preserve links, technologies and
 project impact. Unsupported glyphs or scripts needing shaping/right-to-left
 layout show a clear message; Markdown and JSON remain available with the
-original text. See [the CV and live-URL validation report](CV_VALIDATION.md)
-for tested behavior and limits.
+original text.
 
 ## Save application answers and prepare autofill
 
@@ -100,9 +115,6 @@ supported form and choose **Autofill this page**, then review every field and
 submit yourself. Unsupported/ambiguous questions need manual answers; hidden
 non-file fields are skipped. Opening a posting or downloading a profile does
 not change its application status.
-
-See the [product review](PRODUCT_UX_REVIEW_2026-10-19.md) for browser evidence,
-state behavior and remaining limits.
 
 ## Refresh safely
 
