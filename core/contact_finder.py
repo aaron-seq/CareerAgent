@@ -115,7 +115,11 @@ class ContactFinder:
     def find_contacts(
         self, company_name: str, job_title: str, max_results: int = 5
     ) -> List[ContactCandidate]:
-        """Search for potential contacts at company"""
+        """Search for potential contacts at company.
+
+        An empty list means the search answered and named nobody; if no query
+        was answered at all, RuntimeError is raised instead.
+        """
 
         # Generate search queries using LLM
         role_keyword = self._extract_role_keyword(job_title)
@@ -139,6 +143,8 @@ class ContactFinder:
 
         contacts = []
         seen_names = set()
+        answered = False
+        failure: Exception | None = None
 
         for index, query in enumerate(queries[:3]):  # Limit to 3 queries
             try:
@@ -154,17 +160,28 @@ class ContactFinder:
                     if len(contacts) >= max_results:
                         break
 
+                answered = True
                 time.sleep(0.5)  # Rate limiting
 
             except Exception as e:
+                # No exc_info: search errors embed the request URL, query included.
                 logger.warning(
-                    "Contact search query %d failed; skipping", index + 1, exc_info=e
+                    "Contact search query %d failed (%s); skipping",
+                    index + 1,
+                    type(e).__name__,
                 )
+                failure = e
                 continue
 
             if len(contacts) >= max_results:
                 break
 
+        if not contacts and not answered:
+            raise RuntimeError(
+                "The web search did not answer, so nothing was checked. It may be "
+                "limiting requests: try again in a few minutes, or add a contact "
+                "manually."
+            ) from failure
         return contacts
 
     @staticmethod

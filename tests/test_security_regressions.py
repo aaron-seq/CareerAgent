@@ -170,6 +170,14 @@ def test_uploaded_cv_temporary_file_is_removed_after_failure(monkeypatch):
     assert paths and not paths[0].exists()
 
 
+def test_partly_written_cv_upload_is_removed(tmp_path, monkeypatch, disk_full):
+    """The upload is a readable CV; a full disk must not leave part of it."""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    with disk_full(), pytest.raises(OSError):
+        CVParser(Mock()).parse_pdf_bytes(b"synthetic PDF" * 20_000)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_dns_timeout_is_unknown_and_null_mx_is_undeliverable(monkeypatch):
     import dns.exception
 

@@ -441,6 +441,27 @@ def test_failed_private_file_flush_preserves_previous_snapshot(tmp_path, monkeyp
     assert list(tmp_path.glob(".workspace-*.part")) == []
 
 
+@pytest.mark.parametrize("failing", ["fsync", "replace"])
+def test_failed_write_closes_handle_before_removing_temporary_file(
+    tmp_path, monkeypatch, windows_file_locks, failing
+):
+    """#89: Windows cannot delete an open file, so the order matters there."""
+    storage = LocalStorage(str(tmp_path))
+    save_workspace(storage, WorkspaceSnapshot(page="contacts"))
+    old = (tmp_path / "workspace.json").read_bytes()
+    unrelated = tmp_path / ".workspace-other-process.part"
+    unrelated.write_text("another writer's file")
+    monkeypatch.setattr(os, failing, Mock(side_effect=OSError("disk full")))
+    windows_file_locks.clear()
+
+    with pytest.raises(OSError, match="disk full"):  # not the clean-up error
+        save_workspace(storage, WorkspaceSnapshot(page="draft"))
+
+    assert len(windows_file_locks) == 1
+    assert (tmp_path / "workspace.json").read_bytes() == old
+    assert list(tmp_path.glob(".workspace-*.part")) == [unrelated]
+
+
 def test_encrypted_output_size_limit_preserves_previous_snapshot(tmp_path, monkeypatch):
     storage = LocalStorage(str(tmp_path))
     save_workspace(storage, WorkspaceSnapshot())

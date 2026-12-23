@@ -11,11 +11,14 @@ from typing import List, Optional
 import pdfplumber
 from pypdf import PdfReader
 
-from .llm import LocalLLMClient
+from .llm import LLMError, LocalLLMClient
 from .models import CVProfile
 from .prompts import CV_PARSE_PROMPT
 
 logger = logging.getLogger(__name__)
+
+# Approx. 3000 tokens: keeps a request inside small context windows and quotas.
+MAX_CV_CHARS = 12_000
 
 
 class CVParser:
@@ -23,6 +26,8 @@ class CVParser:
 
     def __init__(self, llm_client: LocalLLMClient):
         self.llm = llm_client
+        #: Characters at the end of the last CV that the model never saw.
+        self.omitted_chars = 0
 
     def parse_pdf(self, pdf_path: str) -> CVProfile:
         """Parse CV from PDF file"""
@@ -31,12 +36,13 @@ class CVParser:
 
     def parse_pdf_bytes(self, content: bytes) -> CVProfile:
         """Parse an upload using a private temporary file, always cleaning it."""
-        with tempfile.NamedTemporaryFile(
+        file = tempfile.NamedTemporaryFile(
             prefix="careeragent-cv-", suffix=".pdf", delete=False
-        ) as file:
-            temporary = Path(file.name)
-            file.write(content)
+        )
+        temporary = Path(file.name)
         try:
+            with file:
+                file.write(content)
             return self.parse_pdf(str(temporary))
         finally:
             temporary.unlink(missing_ok=True)
@@ -46,14 +52,20 @@ class CVParser:
 
         ``links`` carries URLs recovered from the PDF's annotation layer. They
         are appended *after* truncation so a long CV can never push the
-        contact links out of the prompt.
+        contact links out of the prompt. ``omitted_chars`` tells the caller how
+        much was cut, so a partly read CV is not presented as complete.
         """
         if not cv_text or len(cv_text.strip()) < 50:
             raise ValueError("CV text is too short or empty")
 
-        # Truncate text to avoid token limits and reduce latency (approx 3000 tokens)
-        if len(cv_text) > 12000:
-            cv_text = cv_text[:12000]
+        self.omitted_chars = max(0, len(cv_text) - MAX_CV_CHARS)
+        if self.omitted_chars:
+            logger.warning(
+                "CV text of %d chars exceeds the limit; the last %d were not parsed",
+                len(cv_text),
+                self.omitted_chars,
+            )
+            cv_text = cv_text[:MAX_CV_CHARS]
 
         if links:
             listed = "\n".join(f"- {url}" for url in links)
@@ -87,6 +99,8 @@ class CVParser:
                 raise ValueError("The model returned no candidate profile fields.")
             return profile
 
+        except LLMError as e:
+            raise ValueError(f"CV parsing failed: {e}") from e
         except Exception as e:
             raise ValueError(
                 "CV parsing failed. Check the selected model and connection, then retry."
@@ -154,35 +168,3 @@ class CVParser:
             )
 
         return urls
-
-    def extract_links(self, cv_profile: CVProfile) -> list:
-        """Extract all URLs from CV profile"""
-        links = []
-
-        if cv_profile.github:
-            links.append(cv_profile.github)
-        if cv_profile.linkedin:
-            links.append(cv_profile.linkedin)
-        if cv_profile.portfolio:
-            links.append(cv_profile.portfolio)
-
-        for project in cv_profile.projects:
-            if project.link:
-                links.append(project.link)
-            if project.github:
-                links.append(project.github)
-
-        return links
-
-    def extract_metrics(self, cv_profile: CVProfile) -> list:
-        """Extract all quantifiable metrics from CV"""
-        metrics = []
-
-        for exp in cv_profile.experiences:
-            metrics.extend(exp.metrics)
-
-        for project in cv_profile.projects:
-            if project.impact:
-                metrics.append(project.impact)
-
-        return metrics

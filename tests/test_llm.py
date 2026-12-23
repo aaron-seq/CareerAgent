@@ -1,11 +1,14 @@
 """Tests for LLM client module"""
 
 import json
+import logging
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
+from requests.structures import CaseInsensitiveDict
 
-from core.llm import CloudLLMClient, LocalLLMClient
+from core.llm import CloudLLMClient, LLMError, LocalLLMClient
 
 
 def test_ollama_uses_deployment_configuration(monkeypatch):
@@ -61,7 +64,7 @@ class TestCloudLLMClient:
 
     @patch("core.llm.requests.post")
     def test_rate_limit_surfaces_actionable_error(self, mock_post):
-        mock_post.return_value = Mock(status_code=429, text="slow down")
+        mock_post.return_value = Mock(status_code=429, text="slow down", headers={})
         client = CloudLLMClient(api_key="k")
         with pytest.raises(Exception, match="rate limit"):
             client.generate_text("prompt")
@@ -99,6 +102,175 @@ class TestCloudLLMClient:
             ),
         )
         assert CloudLLMClient(api_key="k").generate_json("p") == {"ok": True}
+
+
+@pytest.mark.parametrize(
+    "client", [LocalLLMClient(), CloudLLMClient(api_key="k")], ids=["local", "cloud"]
+)
+@pytest.mark.parametrize(
+    "outcome, message",
+    [
+        ({"return_value": Mock(status_code=404, text="", headers={})}, "Model '"),
+        ({"side_effect": requests.exceptions.Timeout()}, "timed out"),
+        ({"side_effect": requests.exceptions.ConnectionError("refused")}, "refused"),
+    ],
+    ids=["missing-model", "timeout", "unreachable"],
+)
+@patch("core.llm.requests.get", side_effect=OSError("no network"))
+def test_provider_failures_have_their_own_type(_get, client, outcome, message):
+    """Callers must be able to tell "fix your provider" from "bad page"."""
+    with patch("core.llm.requests.post", **outcome):
+        with pytest.raises(LLMError, match=message):
+            client.generate_json("prompt")
+
+
+def _completion(content='{"ok": true}'):
+    return Mock(
+        status_code=200,
+        json=Mock(return_value={"choices": [{"message": {"content": content}}]}),
+    )
+
+
+def _limited(**headers):
+    headers = {name.replace("_", "-"): value for name, value in headers.items()}
+    # requests exposes headers case-insensitively, whatever the provider sends.
+    return Mock(status_code=429, text="slow", headers=CaseInsensitiveDict(headers))
+
+
+@patch("core.llm.time.sleep")
+@patch("core.llm.requests.post")
+class TestCloudRateLimit:
+    """#17: the free tier's token window resets within a minute."""
+
+    @pytest.mark.parametrize(
+        "headers, seconds",
+        [
+            ({"retry_after": "7"}, 7),
+            ({"Retry_After": "0"}, 0),
+            ({"x_ratelimit_reset_tokens": "20.865s"}, 20.865),
+            ({"x_ratelimit_reset_tokens": "450ms"}, 0.45),
+            ({"x_ratelimit_reset_tokens": "1m0s"}, 60),
+            ({"x_ratelimit_reset_tokens": "1m"}, 60),
+            ({"x_ratelimit_reset_tokens": " 12.5 "}, 12.5),
+            ({"retry_after": "3", "x_ratelimit_reset_tokens": "50s"}, 3),
+            # An HTTP date is not a duration; the token window still answers.
+            (
+                {
+                    "retry_after": "Wed, 21 Oct 2026 07:28:00 GMT",
+                    "x_ratelimit_reset_tokens": "2s",
+                },
+                2,
+            ),
+        ],
+    )
+    def test_waits_for_the_window_and_retries(self, post, sleep, headers, seconds):
+        post.side_effect = [_limited(**headers), _completion()]
+        assert CloudLLMClient(api_key="k").generate_json("prompt") == {"ok": True}
+        sleep.assert_called_once_with(pytest.approx(seconds))
+        assert post.call_count == 2
+        assert post.call_args_list[0] == post.call_args_list[1]
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"x_ratelimit_reset_tokens": ""},
+            {"x_ratelimit_reset_tokens": "soon"},
+            {"x_ratelimit_reset_tokens": "nan"},
+            {"retry_after": "inf"},
+            {"retry_after": "-5"},
+            {"retry_after": "1e1"},
+            {"x_ratelimit_reset_tokens": "1m2.5s"},  # 62.5 s: above the cap
+            {"retry_after": "61"},
+            {"retry_after": "86400", "x_ratelimit_reset_tokens": "1s"},
+            {"x_ratelimit_reset_tokens": "2h3m"},
+            {"retry_after": "9" * 400},
+        ],
+    )
+    def test_unknown_or_long_reset_fails_at_once(self, post, sleep, headers):
+        post.return_value = _limited(**headers)
+        with pytest.raises(Exception, match="rate limit hit. Wait for the quota"):
+            CloudLLMClient(api_key="k").generate_json("prompt")
+        sleep.assert_not_called()
+        post.assert_called_once()
+
+    def test_second_limit_is_final(self, post, sleep):
+        post.return_value = _limited(retry_after="1")
+        with pytest.raises(Exception, match="rate limit hit"):
+            CloudLLMClient(api_key="k").generate_json("prompt")
+        sleep.assert_called_once_with(1)
+        assert post.call_count == 2
+
+    def test_error_after_the_wait_is_reported_as_itself(self, post, sleep):
+        post.side_effect = [_limited(retry_after="1"), Mock(status_code=401)]
+        with pytest.raises(Exception, match="API key rejected"):
+            CloudLLMClient(api_key="k").generate_text("prompt")
+
+    def test_wait_is_logged_without_prompt_or_key(self, post, sleep, caplog):
+        post.side_effect = [_limited(retry_after="5"), _completion()]
+        with caplog.at_level(logging.INFO, logger="core.llm"):
+            CloudLLMClient(api_key="synthetic-key").generate_text("private prompt")
+        assert "5" in caplog.text
+        assert "private prompt" not in caplog.text
+        assert "synthetic-key" not in caplog.text
+
+
+@patch("core.llm.requests.get")
+@patch("core.llm.requests.post")
+class TestCloudModelDrift:
+    """#17: providers retire models; the error names what to pick instead."""
+
+    def _error(self, client):
+        with pytest.raises(Exception, match="'gone' not available") as caught:
+            client.generate_text("prompt")
+        return str(caught.value)
+
+    def test_retired_model_error_lists_current_chat_models(self, post, get):
+        post.return_value = Mock(status_code=404, text="not found")
+        ids = [
+            "whisper-large-v3",
+            "openai/gpt-oss-safeguard-20b",
+            "meta-llama/llama-prompt-guard-2-22m",
+            "playai-tts",
+            "qwen/qwen3.8-27b",
+        ]
+        get.return_value = Mock(
+            status_code=200, json=Mock(return_value={"data": [{"id": i} for i in ids]})
+        )
+        client = CloudLLMClient(api_key="k", model="gone")
+        message = self._error(client)
+        assert (
+            "Currently available: openai/gpt-oss-safeguard-20b, qwen/qwen3.8-27b"
+            in message
+        )
+        for other in ("whisper", "prompt-guard", "tts"):
+            assert other not in message
+        assert client.model == "gone"  # never switched behind the user's back
+        post.assert_called_once()
+
+    @pytest.mark.parametrize("ids", [None, [], ["whisper-large-v3"], [None, 7]])
+    def test_error_stays_actionable_when_no_model_can_be_named(self, post, get, ids):
+        post.return_value = Mock(status_code=404, text="not found")
+        if ids is None:
+            get.side_effect = OSError("no network")
+        else:
+            get.return_value = Mock(
+                status_code=200,
+                json=Mock(return_value={"data": [{"id": i} for i in ids]}),
+            )
+        message = self._error(CloudLLMClient(api_key="k", model="gone"))
+        assert "pick a current one" in message
+        assert "Currently available" not in message
+
+    def test_long_catalogue_is_shortened(self, post, get):
+        post.return_value = Mock(status_code=404, text="not found")
+        get.return_value = Mock(
+            status_code=200,
+            json=Mock(return_value={"data": [{"id": f"m{i:03}"} for i in range(300)]}),
+        )
+        message = self._error(CloudLLMClient(api_key="k", model="gone"))
+        assert "m014 and 285 more" in message
+        assert "m015" not in message
 
 
 class TestLocalLLMClient:

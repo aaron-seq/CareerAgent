@@ -6,7 +6,6 @@ Uses OAuth2 for authentication, never sends emails automatically
 import base64
 import logging
 import os
-import tempfile
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Optional
@@ -16,6 +15,8 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+from .atomic import atomic_write
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.compose"]
 
@@ -77,20 +78,11 @@ class GmailDraftClient:
                 creds = flow.run_local_server(port=0)
 
             # Save credentials
-            token_path = Path(self.token_path)
-            with tempfile.NamedTemporaryFile(
-                dir=token_path.parent,
-                prefix=".careeragent-oauth-",
-                mode="w",
-                encoding="utf-8",
-                delete=False,
+            # The prefix is git- and docker-ignored: the token is plaintext.
+            with atomic_write(
+                Path(self.token_path), prefix=".careeragent-oauth-"
             ) as token:
-                temporary = Path(token.name)
-                token.write(creds.to_json())
-            try:
-                temporary.replace(token_path)
-            finally:
-                temporary.unlink(missing_ok=True)
+                token.write(creds.to_json().encode("utf-8"))
 
         try:
             self.service = build("gmail", "v1", credentials=creds)
