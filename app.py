@@ -277,6 +277,17 @@ def _set_current_draft(draft: EmailDraft, workspace_key: str) -> None:
     st.session_state[f"draft_body_{workspace_key}"] = draft.body
 
 
+def _save_draft_locally(draft: EmailDraft) -> bool:
+    """Add a draft to this session's history only once it is really on disk."""
+    try:
+        st.session_state.storage.save_email_draft(draft)
+    except Exception as exc:
+        _log_failure("Saving an email draft", exc)
+        return False
+    st.session_state.draft_history.append(draft)
+    return True
+
+
 def _prepare_application(job_id: int) -> None:
     """Choose the next screen before Streamlit renders the page body."""
     try:
@@ -2481,10 +2492,7 @@ def page_draft_studio():
                                 st.error(f"Gmail Error: {e}")
 
             with col2:
-                if st.button("Save Local", use_container_width=True):
-                    st.session_state.draft_history.append(draft)
-                    st.session_state.storage.save_email_draft(draft)
-                    st.success("Draft saved!")
+                save_local = st.button("Save Local", use_container_width=True)
 
             with col3:
                 if st.button(
@@ -2499,6 +2507,17 @@ def page_draft_studio():
                         st.session_state.storage.save_whatsapp_draft(wa_draft)
                     except Exception as e:
                         st.error(f"WhatsApp Error: {e}")
+
+            if save_local:
+                if _save_draft_locally(draft):
+                    _flash("Draft saved on this computer.", slot="draft")
+                    _rerun()
+                st.error(
+                    "Your draft could not be saved. It is still open here. Check "
+                    "free space and access to the storage folder, then choose "
+                    "Save Local again."
+                )
+            _render_flash("draft")
 
             if st.session_state.get("current_wa_draft"):
                 st.info("WhatsApp Draft:")

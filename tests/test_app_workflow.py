@@ -520,3 +520,38 @@ def test_pipeline_repeat_add_shows_closed_application(temp_db, tmp_path):
     assert not app.exception
     assert len(facade.pipeline_board()["withdrawn"]) == 1
     assert not facade.pipeline_board()["saved"]
+
+
+def test_failed_local_save_adds_no_history_and_a_retry_adds_it_once(
+    temp_db, tmp_path, monkeypatch
+):
+    """Issue #92: history grew before the write, which could then fail."""
+    app = _draft_studio(tmp_path)
+    storage = app.session_state["storage"]
+    real = storage.save_email_draft
+    monkeypatch.setattr(
+        storage,
+        "save_email_draft",
+        Mock(side_effect=OSError("Synthetic storage failure")),
+    )
+    # The edit and the click reach the app together, as they do in a browser.
+    _area(app, "Body").set_value("Edited before saving")
+    _button(app, "Save Local").click().run()
+    assert not app.exception
+    assert app.session_state["draft_history"] == []
+    assert storage.list_email_drafts() == []
+    [error] = [item.value for item in app.error]
+    assert "could not be saved" in error and "Synthetic" not in error
+    assert not app.success
+    assert _area(app, "Body").value == "Edited before saving"
+
+    monkeypatch.setattr(storage, "save_email_draft", real)
+    _button(app, "Save Local").click().run()
+    assert not app.exception
+    assert not app.error
+    assert any("Draft saved" in item.value for item in app.success)
+    assert len(app.session_state["draft_history"]) == 1
+    [filename] = storage.list_email_drafts()
+    assert storage.load_email_draft(filename).body == "Edited before saving"
+    drafts = next(m for m in app.metric if m.label == "Drafts Created")
+    assert drafts.value == "1"
