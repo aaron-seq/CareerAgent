@@ -516,7 +516,7 @@ def test_a_failed_model_names_the_models_to_choose_from(temp_db, tmp_path):
     from core.llm import CloudLLMClient
 
     client = CloudLLMClient(api_key="synthetic-key")
-    page = Mock(status_code=200, content=b"<p>Engineer at Example</p>", text="")
+    page = Mock(text="<p>Engineer at Example</p>")
     models = Mock(
         status_code=200, json=Mock(return_value={"data": [{"id": "model-now"}]})
     )
@@ -529,13 +529,33 @@ def test_a_failed_model_names_the_models_to_choose_from(temp_db, tmp_path):
     app.radio(key="discovery_mode").set_value("Paste Job URL").run()
     _find(app, "text_input", "Job Post URL").set_value("https://jobs.example.test/1")
     with (
-        patch("core.job_finder.requests.get", side_effect=[page, models]),
+        patch("core.job_finder.PoliteFetcher.get", return_value=page),
+        patch("core.llm.requests.get", return_value=models),
         patch("core.llm.requests.post", return_value=Mock(status_code=404)),
     ):
         _click(app, "Fetch Job Details")
     [error] = [item.value for item in app.error]
     assert "Currently available: model-now." in error
     assert "site could not be read" not in error and "failed:" not in error
+
+
+def test_a_page_closed_to_automated_tools_points_to_pasting(temp_db, tmp_path):
+    from core.fetching import RobotsDisallowed
+    from core.llm import CloudLLMClient
+
+    app = _app(
+        tmp_path,
+        "discovery",
+        llm_client=CloudLLMClient(api_key="synthetic-key"),
+        llm_provider="Groq (cloud, free tier)",
+    )
+    app.radio(key="discovery_mode").set_value("Paste Job URL").run()
+    _find(app, "text_input", "Job Post URL").set_value("https://jobs.example.test/1")
+    with patch("core.job_finder.PoliteFetcher.get", side_effect=RobotsDisallowed("x")):
+        _click(app, "Fetch Job Details")
+    [error] = [item.value for item in app.error]
+    assert "asks automated tools not to read this page" in error
+    assert "Paste Job Description" in error
 
 
 def test_an_unanswered_contact_search_is_explained(temp_db, tmp_path):
