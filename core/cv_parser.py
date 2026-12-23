@@ -36,12 +36,13 @@ class CVParser:
 
     def parse_pdf_bytes(self, content: bytes) -> CVProfile:
         """Parse an upload using a private temporary file, always cleaning it."""
-        with tempfile.NamedTemporaryFile(
+        file = tempfile.NamedTemporaryFile(
             prefix="careeragent-cv-", suffix=".pdf", delete=False
-        ) as file:
-            temporary = Path(file.name)
-            file.write(content)
+        )
+        temporary = Path(file.name)
         try:
+            with file:
+                file.write(content)
             return self.parse_pdf(str(temporary))
         finally:
             temporary.unlink(missing_ok=True)
