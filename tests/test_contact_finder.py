@@ -204,6 +204,44 @@ class TestFindContacts:
         contacts = finder.find_contacts("Acme", "Software Engineer")
         assert len(contacts) == 1
 
+    @pytest.mark.parametrize("queries", [["one"], ["one", "two", "three"], None])
+    @patch("core.contact_finder.time.sleep")
+    def test_total_search_failure_is_not_reported_as_zero_contacts(
+        self, _sleep, queries
+    ):
+        finder, llm = _finder()
+        llm.generate_json.return_value = queries
+        error = Exception("https://search.example.com/?q=Acme+recruiter 202 Ratelimit")
+        finder.ddgs.text.side_effect = error
+        with pytest.raises(RuntimeError, match="add a contact manually") as caught:
+            finder.find_contacts("Acme", "Software Engineer")
+        assert caught.value.__cause__ is error
+        assert "search.example.com" not in str(caught.value)
+        assert finder.ddgs.text.call_count == len(queries or "123")
+
+    @patch("core.contact_finder.time.sleep")
+    def test_one_answered_query_makes_an_empty_result_genuine(self, _sleep):
+        finder, llm = _finder()
+        llm.generate_json.return_value = ["one", "two", "three"]
+        finder.ddgs.text.side_effect = [Exception("limit"), [], Exception("limit")]
+        assert finder.find_contacts("Acme", "Software Engineer") == []
+
+    @patch("core.contact_finder.time.sleep")
+    def test_contact_found_before_a_failure_is_kept(self, _sleep):
+        def results():
+            yield {
+                "title": "Jane Smith - Recruiter | LinkedIn",
+                "body": "",
+                "href": "https://linkedin.com/in/janesmith",
+            }
+            raise Exception("connection lost")
+
+        finder, llm = _finder()
+        llm.generate_json.return_value = ["only query"]
+        finder.ddgs.text.return_value = results()
+        contacts = finder.find_contacts("Acme", "Software Engineer")
+        assert [contact.name for contact in contacts] == ["Jane Smith"]
+
     def test_dict_queries_are_flattened_to_values(self):
         finder, llm = _finder()
         llm.generate_json.return_value = {"q1": "query one", "q2": "query two"}

@@ -376,6 +376,19 @@ def test_ingestion_service_isolates_source_errors(session):
     assert JobRepository(session).count() == 0
 
 
+@respx.mock
+def test_source_errors_never_repeat_the_request_url(session):
+    """Adzuna takes its API key in the query; the error is shown on screen."""
+    respx.get(url__startswith="https://api.adzuna.com/").mock(
+        return_value=httpx.Response(401)
+    )
+    source = AdzunaSource("synthetic-id", "synthetic-key")
+    with httpx.Client() as client:
+        result = IngestionService(session).ingest(source, client=client, what="python")
+
+    assert result.errors == ["adzuna: HTTP 401 from api.adzuna.com"]
+
+
 def test_parse_date_always_returns_aware_utc():
     """Board date strings come with and without offsets; both normalise to
     aware UTC so downstream comparisons can never mix naive and aware."""

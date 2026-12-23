@@ -7,7 +7,7 @@
 
 CareerAgent today is a Streamlit prototype with a `core/` package, local Ollama
 LLMs, DuckDuckGo-based discovery, JSON-file storage, and Gmail draft creation.
-The research in `docs/RESEARCH.md` evaluated the free/OSS tooling landscape for
+The research in the [2026 dossier](https://github.com/aaron-seq/CareerAgent/blob/e461aaeac996237040d2308149daa314e18d2466/docs/RESEARCH.md) evaluated the free/OSS tooling landscape for
 job data, scraping, autofill, resume tooling, outreach, and infrastructure, and
 surveyed the legal/ethical constraints (CFAA/hiQ, ToS, CAN-SPAM/GDPR/CASL).
 
@@ -53,7 +53,7 @@ constrain it, so every phase builds toward the same shape rather than drifting.
   requiring local compute (or a hosted GPU when multi-user).
 - **Migration cost:** moving from JSON files to Postgres (Phase 1) is a
   prerequisite for dedup, tracking, and analytics, and must land early.
-- Free-tier quotas and legal facts in `docs/RESEARCH.md` **must be re-verified**
+- Free-tier quotas and legal facts in that dossier **must be re-verified**
   at build time; this ADR records direction, not immutable numbers.
 
 ## Notes

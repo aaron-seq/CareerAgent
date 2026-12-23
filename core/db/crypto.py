@@ -47,12 +47,13 @@ def _get_key() -> bytes:
         path = Path(os.environ.get("CAREERAGENT_KEY_PATH") or ".careeragent_key")
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
+            file = tempfile.NamedTemporaryFile(
                 dir=path.parent, prefix=".careeragent-key-", delete=False
-            ) as file:
-                temporary = Path(file.name)
-                file.write(Fernet.generate_key())
+            )
+            temporary = Path(file.name)
             try:
+                with file:
+                    file.write(Fernet.generate_key())
                 os.link(temporary, path)
             except FileExistsError:
                 pass  # another process published its complete key first

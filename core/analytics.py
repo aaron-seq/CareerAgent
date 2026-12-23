@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from .db.tables import ApplicationStatus
 from .models import JobPosting
+from .resume.assessment import job_skills
 
 # Ladder position for the active pipeline stages.
 _ORDER = {
@@ -96,9 +97,13 @@ _BEHAVIORAL = [
 
 
 def generate_interview_questions(job: JobPosting, limit: int = 10) -> list[str]:
-    """Deterministic prep questions derived from the JD (no LLM required)."""
+    """Deterministic prep questions derived from the JD (no LLM required).
+
+    Imported postings carry only a description, so skills recognized in it
+    stand in for a missing tech stack.
+    """
     questions: list[str] = []
-    for tech in job.tech_stack[:5]:
+    for tech in (job.tech_stack or job_skills(job))[:5]:
         questions.append(f"Walk me through your hands-on experience with {tech}.")
     for req in job.requirements[:4]:
         questions.append(
@@ -110,3 +115,13 @@ def generate_interview_questions(job: JobPosting, limit: int = 10) -> list[str]:
     # De-dupe preserving order, then cap.
     ordered = list(dict.fromkeys(questions))
     return ordered[:limit]
+
+
+def interview_prep_note(job: JobPosting) -> str | None:
+    """Say so when a posting gives nothing to build specific questions from."""
+    if job.tech_stack or job.requirements or job.problems or job_skills(job):
+        return None
+    return (
+        "No recognized skills or requirements in this job description, so these "
+        "are general behavioral questions."
+    )

@@ -70,7 +70,7 @@ Meaningful core/extension contracts and Streamlit tests cover unknown/False/zero
 invalid input, failed persistence, row switches, sensitive sharing and fallback
 downloads. Independent real Chromium covers widget lifecycle, actual DOM/file
 autofill, mobile layout and representative keyboard navigation. See the
-[product review](../PRODUCT_UX_REVIEW_2026-10-19.md) for evidence and limits.
+[product review](https://github.com/aaron-seq/CareerAgent/blob/e461aaeac996237040d2308149daa314e18d2466/docs/PRODUCT_UX_REVIEW_2026-10-19.md) for evidence and limits.
 
 Revert the coherent UI/core/extension change together while keeping the original
 database, artifacts and encryption key. There is no migration to reverse.

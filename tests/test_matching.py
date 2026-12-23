@@ -123,7 +123,7 @@ def test_score_fuzzy_keyword_match():
 def test_score_job_description_fallback_filters_stopwords_and_punctuation():
     # No tech_stack/requirements -- exactly the aggregator-ingestion case
     # (Greenhouse/Lever/Ashby/Adzuna/etc. never populate those fields), so
-    # _job_keywords falls back to tokenizing raw prose.
+    # the description is all there is to find skills in.
     cv = _ml_cv()
     job = JobPosting(
         title="Applied AI Architect",
@@ -221,7 +221,7 @@ def test_dedup_service_flags_rows(session):
     assert len(visible) == 2  # one collapsed
 
 
-def test_score_job_ignores_numbers_and_counts_cv_text_words_as_matched():
+def test_score_job_ignores_numbers_and_generic_title_words():
     cv = CVProfile(
         skills=["Python"],
         experiences=[
@@ -238,7 +238,8 @@ def test_score_job_ignores_numbers_and_counts_cv_text_words_as_matched():
     result = score_job(cv, job, embedder=HashingEmbedder())
     keywords = set(result.matched_keywords) | set(result.missing_keywords)
     assert not keywords & {"110k", "140k", "3+", "401k", "2024"}
-    assert {"data", "engineer", "python"} <= set(result.matched_keywords)
+    assert not keywords & {"data", "engineer", "start"}
+    assert result.matched_keywords == ["python"]
     assert result.missing_keywords == ["terraform"]
 
 
@@ -246,7 +247,7 @@ def test_skill_tokens_containing_digits_survive_number_filter():
     cv = CVProfile(skills=["Python"])
     job = JobPosting(title="SRE", company="X", tech_stack=["S3", "EC2", "K8s"])
     result = score_job(cv, job, embedder=HashingEmbedder())
-    assert {"s3", "ec2", "k8s"} <= set(result.missing_keywords)
+    assert result.missing_keywords == ["ec2", "kubernetes", "s3"]
 
 
 def test_scoring_service_persists_scores(session):

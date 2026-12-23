@@ -290,7 +290,7 @@ The app does not send mail or control messages sent manually in Gmail.
 `CAREERAGENT_ENCRYPTION_KEY` overrides the local key file. Otherwise a key is
 published atomically at `CAREERAGENT_KEY_PATH` (default `.careeragent_key`)
 with mode 0600 and reused across processes. Keep it with database/data backups.
-Not every DB metadata field is encrypted; see `docs/SECURITY_AUDIT.md` before
+Not every DB metadata field is encrypted; see [SECURITY.md](SECURITY.md) before
 hosted deployment.
 
 ## Setup and operations

@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from core.job_finder import JobFinder
+from core.llm import CloudLLMClient, LLMError, LocalLLMClient
 from core.models import JobPosting, SearchQuery
 
 
@@ -172,3 +173,33 @@ class TestFetchJobDetails:
         mock_get.return_value.raise_for_status = Mock()
         llm.generate_json.side_effect = Exception("bad json")
         assert finder.fetch_job_details("https://x.test/1") is None
+
+    @patch("core.llm.requests.post")
+    @patch("core.job_finder.requests.get")
+    def test_provider_error_reaches_the_user_and_not_the_log(
+        self, mock_get, mock_post, caplog
+    ):
+        """A rate limit is not a failed page fetch; say what to do about it."""
+        mock_get.return_value = Mock(text="<p>Engineer at Example</p>")
+        mock_post.return_value = Mock(status_code=429, headers={})
+        with patch("core.job_finder.DDGS"):
+            finder = JobFinder(CloudLLMClient(api_key="synthetic-key"))
+
+        url = "https://user:pa55@jobs.example.com/1?token=s3cr3t"
+        with pytest.raises(LLMError, match="rate limit hit. Wait for the quota") as e:
+            finder.fetch_job_details(url)
+
+        for text in (str(e.value), caplog.text):
+            assert "s3cr3t" not in text
+            assert "pa55" not in text
+
+    @patch("core.job_finder.requests.get")
+    def test_unusable_model_output_is_still_handled(self, mock_get):
+        mock_get.return_value = Mock(text="<p>Engineer</p>")
+        with patch("core.job_finder.DDGS"):
+            finder = JobFinder(LocalLLMClient())
+        with (
+            patch("core.llm.time.sleep"),
+            patch.object(finder.llm, "generate_text", return_value="not JSON"),
+        ):
+            assert finder.fetch_job_details("https://x.test/1") is None

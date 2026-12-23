@@ -1,19 +1,40 @@
 # Contributing to CareerAgent
 
+Bug reports, documentation fixes, synthetic test data and code are all welcome.
+By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md). Report
+security problems [privately](SECURITY.md).
+
+## Pick something to work on
+
+- [Good first issues](https://github.com/aaron-seq/CareerAgent/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22)
+  name the files, the expected result and how to check it.
+- Comment on an issue before starting something large, so two people do not
+  build the same thing.
+- The [roadmap](ROADMAP.md) lists what is out of scope. Automatic submission,
+  logged-in scraping and invented experience will not be accepted.
+
 ## Development setup
 
-Follow the [quickstart](README.md#getting-started) in a virtual environment.
-Use Python 3.11-3.13 and Node.js for extension tests. Install the matching test
-lock on Linux x86_64; other platforms resolve `requirements-test.txt` and
-validate their own graph. [Dependency instructions](requirements/locks/README.md)
-cover lock refresh and advisory scans. Ordinary tests need no model or API key.
-Copy `.env.example` to `.env` only when configuring optional integrations.
+You need Git, Python 3.11 (3.11.5 or newer), 3.12 or 3.13, and Node.js for the extension tests.
+Fork the repository, clone your fork, then run:
+
+```bash
+python3 -m scripts.setup
+source .venv/bin/activate   # PowerShell: .venv\Scripts\Activate.ps1
+python -m scripts.check
+```
+
+Setup creates `.venv` and, on Linux x86-64, installs the reviewed
+[lock](requirements/locks/README.md). Other platforms resolve
+`requirements-test.txt`, so their versions can differ from CI. Tests need no
+model, API key or account. Copy `.env.example` to `.env` only to try an optional
+integration by hand.
 
 ## Changes and checks
 
-Link an existing issue or open one describing the problem and acceptance
-criteria. Use a dedicated `feature/`, `fix/`, `docs/`, `refactor/` or `test/`
-branch; keep unrelated work separate. Follow [repository conventions](CLAUDE.md)
+Link an existing issue or open one describing the problem and how you would know
+it is fixed. Very small fixes need no issue. Use a dedicated `feature/`, `fix/`,
+`docs/`, `refactor/` or `test/` branch; keep unrelated work separate. Follow [repository conventions](CLAUDE.md)
 and the [component contracts](ARCHITECTURE.md).
 
 ```bash
@@ -59,7 +80,14 @@ include the issue, actual checks and environment, unrun checks, compatibility
 and rollback where material. Add screenshots for visible changes. Distinguish
 self/agent review from independent human review.
 
-Update the relevant canonical guide and [current checkpoint](PROGRESS.md).
-Add an [ADR](docs/adr/) only for a consequential architectural decision.
-Keep acceptance and external-integration gaps explicit. Be respectful and
-constructive in issues and reviews.
+Update the guide your change affects and add a line under **Unreleased** in the
+[changelog](CHANGELOG.md). Maintainers keep [status](PROGRESS.md) current. Add an
+[ADR](docs/adr/) only for a consequential architectural decision, and say plainly
+which external integrations you did not exercise.
+
+## Releases
+
+A maintainer moves **Unreleased** to a version in the changelog and pushes a
+`vX.Y.Z` tag. The release workflow then prepares a draft for a person to review
+and publish. Issues labeled `needs-info` close after 75 days without a reply;
+nothing else closes automatically.

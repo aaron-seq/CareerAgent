@@ -7,9 +7,13 @@ profile URL from the candidate's name. Fabricated credentials are a hard no
 (CLAUDE.md guardrail 4), and a guessed link 404s in front of a recruiter.
 """
 
+import logging
 from unittest.mock import MagicMock, Mock, patch
 
-from core.cv_parser import CVParser
+import pytest
+
+from core.cv_parser import MAX_CV_CHARS, CVParser
+from core.llm import LLMError
 
 
 def _llm_returning(payload):
@@ -74,6 +78,51 @@ class TestHyperlinkRecovery:
     def test_link_extraction_failure_is_non_fatal(self, mock_open):
         """A PDF with no annotation layer still parses, just without links"""
         assert CVParser(Mock())._extract_hyperlinks_from_pdf("cv.pdf") == []
+
+
+class TestTruncation:
+    def test_dropped_text_is_reported_and_logged_by_size_only(self, caplog):
+        parser = CVParser(_llm_returning({"name": "A"}))
+        cv_text = "Private synthetic CV " + "x" * MAX_CV_CHARS
+
+        with caplog.at_level(logging.DEBUG, logger="core.cv_parser"):
+            parser.parse_text(cv_text)
+
+        assert parser.omitted_chars == len("Private synthetic CV ")
+        (warning,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert str(len(cv_text)) in warning.getMessage()
+        assert "Private" not in caplog.text
+
+    def test_profile_keeps_text_the_model_did_not_see(self):
+        """Evidence checks search raw_text; a fact on the last page counts."""
+        llm = _llm_returning({"name": "A"})
+        cv_text = "x" * MAX_CV_CHARS + " Certified in Kubernetes"
+
+        profile = CVParser(llm).parse_text(cv_text, links=["https://example.com/me"])
+
+        assert "Certified in Kubernetes" in profile.raw_text
+        assert "https://example.com/me" in profile.raw_text
+        prompt = llm.generate_json.call_args.args[0]
+        assert "Certified in Kubernetes" not in prompt
+
+    def test_complete_cv_reports_nothing_omitted_even_after_a_long_one(self, caplog):
+        parser = CVParser(_llm_returning({"name": "A"}))
+        assert parser.omitted_chars == 0
+        parser.parse_text("x" * (MAX_CV_CHARS + 1))
+        assert parser.omitted_chars == 1
+        caplog.clear()
+        # Links are added after the cut and must not count as omitted text.
+        parser.parse_text("x" * MAX_CV_CHARS, links=["https://example.com/me"])
+        assert parser.omitted_chars == 0
+        assert not caplog.records
+
+
+class TestProviderErrors:
+    def test_actionable_provider_message_is_kept(self):
+        llm = Mock()
+        llm.generate_json.side_effect = LLMError("Free-tier rate limit hit. Wait.")
+        with pytest.raises(ValueError, match="CV parsing failed: Free-tier rate limit"):
+            CVParser(llm).parse_text("Synthetic candidate profile. " * 10)
 
 
 class TestPromptGuardrails:

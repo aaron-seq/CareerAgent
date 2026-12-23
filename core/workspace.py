@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from .atomic import atomic_write
 from .db.crypto import decrypt_payload, encrypt_payload
 from .models import ContactCandidate, JobPosting
 from .storage import LocalStorage
@@ -133,22 +134,8 @@ def save_workspace(storage: LocalStorage, snapshot: WorkspaceSnapshot) -> None:
     payload = json.dumps(encrypt_payload(snapshot.model_dump(mode="json"))).encode()
     if len(payload) > MAX_WORKSPACE_BYTES:
         raise ValueError("Workspace exceeds the recovery size limit.")
-    path = _path(storage)
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, prefix=".workspace-", suffix=".part", delete=False
-    ) as temporary:
-        temp_path = Path(temporary.name)
-        try:
-            temporary.write(payload)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        except BaseException:
-            temp_path.unlink(missing_ok=True)
-            raise
-    try:
-        os.replace(temp_path, path)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    with atomic_write(_path(storage)) as file:
+        file.write(payload)
 
 
 def reset_workspace(storage: LocalStorage) -> str | None:

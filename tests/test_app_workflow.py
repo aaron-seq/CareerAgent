@@ -385,13 +385,13 @@ def test_restored_cv_automatically_updates_previous_candidate_scores(temp_db, tm
         )
     )
     facade.refresh_matches(first)
-    first_score = facade.top_jobs()[0]["score"]
+    first_score = facade.top_jobs(cv=first)[0]["score"]
     facade.persist_cv(second)
     app = _app(tmp_path, cv_profile=first)
     _button(app, "Use this CV").click().run()
     assert not app.exception
     assert app.session_state["cv_profile"] == second
-    assert facade.top_jobs()[0]["score"] < first_score
+    assert facade.top_jobs(cv=second)[0]["score"] < first_score
     assert not app.session_state["match_refresh_warning"]
 
 

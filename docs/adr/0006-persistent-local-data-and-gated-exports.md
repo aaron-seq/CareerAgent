@@ -45,4 +45,5 @@ mail itself.
 
 Existing plaintext artifacts/exports/backups and unencrypted DB metadata are not
 magically secured by this change. Legacy migration is explicit, and source rollback
-must retain matching keys and compatible data/backups. See `docs/SECURITY_AUDIT.md`.
+must retain matching keys and compatible data/backups. See the
+[2026-10-15 audit](https://github.com/aaron-seq/CareerAgent/blob/e461aaeac996237040d2308149daa314e18d2466/docs/SECURITY_AUDIT.md).

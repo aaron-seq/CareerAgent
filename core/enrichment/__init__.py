@@ -7,6 +7,7 @@ from .filters import (
     filter_remote,
     is_internship,
     is_new_grad,
+    matches_words,
 )
 from .ghost import GhostAnnotator, GhostAssessment, ghost_score
 from .salary import SalaryEnricher, parse_salary
@@ -20,6 +21,7 @@ __all__ = [
     "filter_remote",
     "is_internship",
     "is_new_grad",
+    "matches_words",
     "GhostAnnotator",
     "GhostAssessment",
     "ghost_score",

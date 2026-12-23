@@ -59,6 +59,23 @@ class TestAuthenticate:
         assert (tmp_path / "token.json").read_text() == "{}"
         assert (tmp_path / "token.json").stat().st_mode & 0o777 == 0o600
 
+    @patch("core.gmail_drafts.InstalledAppFlow")
+    def test_interrupted_token_write_leaves_no_token_material(
+        self, mock_flow_cls, tmp_path, disk_full
+    ):
+        """The token is plaintext, so a truncated copy must not be left over."""
+        credentials = tmp_path / "credentials.json"
+        credentials.write_text("{}")
+        flow = mock_flow_cls.from_client_secrets_file.return_value
+        flow.run_local_server.return_value.to_json.return_value = "synthetic" * 20_000
+
+        client = _client(
+            credentials_path=str(credentials), token_path=str(tmp_path / "token.json")
+        )
+        with disk_full(), pytest.raises(OSError):
+            client.authenticate()
+        assert list(tmp_path.iterdir()) == [credentials]
+
     @patch("core.gmail_drafts.build", side_effect=Exception("build failed"))
     @patch("core.gmail_drafts.InstalledAppFlow")
     @patch("core.gmail_drafts.os.path.exists")
