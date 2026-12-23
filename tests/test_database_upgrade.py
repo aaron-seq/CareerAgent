@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import create_engine
@@ -278,6 +278,24 @@ def test_failed_commit_is_reported_and_leaves_no_copy(db, monkeypatch):
         facade.init_persistence()
     assert _dump(db) == before
     assert _backups(db) == []
+
+
+def test_failed_upgrade_does_not_quote_saved_values(db, monkeypatch):
+    """People paste this message into public bug reports."""
+    from core.db import upgrade
+
+    _old_database(db, "be8b1a8784fd")
+
+    def breaks_on_a_row(cfg, revision):
+        cfg.attributes["connection"].execute(
+            text("INSERT INTO company (id, name) VALUES (1, :name)"),
+            {"name": "Private Employer"},
+        )
+
+    monkeypatch.setattr(command, "upgrade", breaks_on_a_row)
+    with pytest.raises(upgrade.DatabaseUpgradeError, match="IntegrityError") as error:
+        facade.init_persistence()
+    assert "Private Employer" not in str(error.value)
 
 
 def test_backup_never_overwrites_an_earlier_one(db):

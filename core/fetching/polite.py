@@ -3,7 +3,7 @@ A polite HTTP fetcher for the scraping fallback.
 
 Only used when a target has neither an API nor JSON-LD. It:
 
-* respects ``robots.txt`` (per-host, cached),
+* respects ``robots.txt`` (per-host, cached), also after each redirect,
 * enforces a minimum per-host interval with jitter,
 * caches responses in-process,
 * backs off on 429/5xx.
@@ -90,7 +90,9 @@ class PoliteFetcher:
                 self.sleep(wait + self.jitter())
         self._last_fetch[host] = self.now()
 
-    def get(self, url: str, use_cache: bool = True) -> httpx.Response:
+    def get(
+        self, url: str, use_cache: bool = True, max_redirects: int = 5
+    ) -> httpx.Response:
         """Fetch a URL politely. Raises :class:`RobotsDisallowed` if blocked."""
         if use_cache and url in self._cache:
             return self._cache[url]
@@ -103,6 +105,14 @@ class PoliteFetcher:
             resp = self._get_client().get(
                 url, headers={"User-Agent": self.user_agent}, timeout=15.0
             )
+            if resp.next_request is not None:
+                if not max_redirects:
+                    raise httpx.TooManyRedirects(
+                        "Too many redirects", request=resp.request
+                    )
+                resp = self.get(
+                    str(resp.next_request.url), use_cache, max_redirects - 1
+                )
             if resp.status_code < 400:
                 if use_cache:
                     self._cache[url] = resp

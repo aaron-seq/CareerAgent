@@ -834,7 +834,7 @@ def _application_card(app, job, as_of: datetime) -> dict[str, Any]:
         "applied_at": applied.isoformat() if applied else None,
         "days_since_applied": (as_of - applied).days if applied else None,
         "next_follow_up": due.isoformat() if due else None,
-        "days_until_follow_up": (due - as_of).days if due else None,
+        "days_until_follow_up": (due.date() - as_of.date()).days if due else None,
         "overdue": bool(due and due <= as_of),
     }
 

@@ -23,9 +23,12 @@ release yet, so everything since the project started is under **Unreleased**.
 
 - The database upgrades itself when the app starts, after making a private
   backup copy.
+- The app answers only on the computer it runs on. To open it from another
+  device on a network you trust, start it with `--server.address=0.0.0.0`.
 - The README, roadmap and guides are shorter. Dated reports moved out of the
   repository tree and stay readable in [Git history](docs/README.md).
 - Python 3.11 installations need 3.11.5 or newer.
+- `scripts.send_digest` prints the digest only with `--dry-run`.
 
 ### Removed
 
@@ -61,11 +64,15 @@ release yet, so everything since the project started is under **Unreleased**.
 - **Autofill:** a field is filled only when its label, type and section agree
   ([#65](https://github.com/aaron-seq/CareerAgent/issues/65)), and your existing
   selections are kept ([#66](https://github.com/aaron-seq/CareerAgent/issues/66)).
+- **Screens:** text from postings, contacts and models is shown exactly as it was
+  written.
 - **Files:** a failed save leaves the previous file intact
   ([#89](https://github.com/aaron-seq/CareerAgent/issues/89),
   [#92](https://github.com/aaron-seq/CareerAgent/issues/92),
   [#93](https://github.com/aaron-seq/CareerAgent/issues/93),
   [#99](https://github.com/aaron-seq/CareerAgent/issues/99)).
+- **Job links:** a pasted link is read under CareerAgent's own name and only
+  where the site allows it, and careers pages that moved are followed.
 - **AI and search:** a model, search or feed that fails is reported instead of
   looking like an empty result. A short cloud rate limit is waited out once
   ([#17](https://github.com/aaron-seq/CareerAgent/issues/17)).
@@ -75,5 +82,7 @@ release yet, so everything since the project started is under **Unreleased**.
 - Dependencies updated to releases that fix known vulnerabilities. One
   [Pillow advisory](requirements/locks/README.md#security-driven-compatibility-change)
   has no fixed release yet; the app does not use the affected module.
-- Pasted job links are logged without their query, fragment or credentials, and
-  feed errors no longer repeat the request address.
+- Streamlit no longer reports usage statistics to its own servers.
+- Pasted job links are logged without their query, fragment or credentials, PDF
+  errors without the file's text, and feed errors no longer repeat the request
+  address.

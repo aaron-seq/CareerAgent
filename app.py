@@ -23,6 +23,7 @@ from core import facade
 from core.contact_finder import ContactFinder, SearchUnavailable
 from core.cv_parser import CVParser
 from core.db import DatabaseUpgradeError
+from core.fetching import RobotsDisallowed
 from core.job_finder import JobFinder
 
 # Core imports
@@ -40,6 +41,7 @@ from core.presentation import (
     link_problem,
     missing_sender_details,
     outreach_problem,
+    plain,
     risk_notes,
 )
 from core.resume.tailor import FabricationError
@@ -193,7 +195,7 @@ def _render_flash(slot: str = "page") -> None:
     queue = st.session_state.get("flash", [])
     st.session_state.flash = [item for item in queue if item[0] != slot]
     for _, kind, message in (item for item in queue if item[0] == slot):
-        getattr(st, kind)(message)
+        getattr(st, kind)(plain(message))
 
 
 def _log_failure(action: str, exc: Exception) -> None:
@@ -1985,10 +1987,11 @@ def page_discovery():
             st.subheader("Search Results")
 
             for i, job in enumerate(st.session_state.search_results):
-                with st.expander(f"{job.title} at {job.company}"):
-                    st.write(f"**Location:** {job.location or 'Not specified'}")
-                    st.write(f"**URL:** {job.url}")
-                    st.write(f"**Description:** {job.description[:300]}...")
+                with st.expander(plain(f"{job.title} at {job.company}")):
+                    st.write(f"**Location:** {plain(job.location) or 'Not specified'}")
+                    if job.url and not link_problem(job.url):
+                        st.link_button("View posting", job.url)
+                    st.write(f"**Description:** {plain(job.description[:300])}...")
 
                     if st.button("Select This Job", key=f"select_{i}"):
                         _select_job(job)
@@ -2022,6 +2025,9 @@ def page_discovery():
                 try:
                     finder = JobFinder(st.session_state.llm_client)
                     job = finder.fetch_job_details(job_url.strip())
+                except RobotsDisallowed:
+                    failure = discovery_problem("robots.txt")
+                    job = None
                 except Exception as exc:
                     # Page problems return None, so this is the model.
                     _log_failure("Reading a job page", exc)
@@ -2063,7 +2069,7 @@ def page_discovery():
         for i, job in enumerate(st.session_state.selected_jobs):
             col1, col2 = st.columns([4, 1])
             with col1:
-                st.write(f"**{i + 1}. {job.title}** at {job.company}")
+                st.write(f"**{i + 1}. {plain(job.title)}** at {plain(job.company)}")
             with col2:
                 if st.button("Remove", key=f"remove_{i}"):
                     st.session_state.selected_jobs.pop(i)
@@ -2105,9 +2111,9 @@ def page_contacts():
 
     # For each selected job
     for idx, job in enumerate(st.session_state.selected_jobs):
-        with st.expander(f"{job.title} at {job.company}", expanded=True):
-            st.write(f"**Company:** {job.company}")
-            st.write(f"**URL:** {job.url or 'N/A'}")
+        with st.expander(plain(f"{job.title} at {job.company}"), expanded=True):
+            if job.url and not link_problem(job.url):
+                st.link_button("View posting", job.url)
 
             col1, col2 = st.columns(2)
 
@@ -2186,12 +2192,13 @@ def page_contacts():
 
                         with col1:
                             st.write(
-                                f"**{contact.name}** — {contact.role or 'Role not supplied'}"
+                                f"**{plain(contact.name)}** — "
+                                f"{plain(contact.role) or 'Role not supplied'}"
                             )
 
                         with col2:
                             if contact.email:
-                                st.write(contact.email)
+                                st.write(plain(contact.email))
                                 provenance = (
                                     "User provided"
                                     if contact.source == "manual"
@@ -2323,11 +2330,12 @@ def page_draft_studio():
 
         # Job info
         with st.expander("Job Details", expanded=True):
-            st.write(f"**Title:** {current_job.title}")
-            st.write(f"**Company:** {current_job.company}")
-            st.write(f"**Location:** {current_job.location or 'N/A'}")
+            st.write(f"**Title:** {plain(current_job.title)}")
+            st.write(f"**Company:** {plain(current_job.company)}")
+            st.write(f"**Location:** {plain(current_job.location) or 'N/A'}")
             if current_job.tech_stack:
-                st.write(f"**Tech Stack:** {', '.join(current_job.tech_stack[:5])}")
+                tech = plain(", ".join(current_job.tech_stack[:5]))
+                st.write(f"**Tech Stack:** {tech}")
 
         # CV highlights
         if st.session_state.cv_profile:
@@ -2336,10 +2344,10 @@ def page_draft_studio():
                 if profile.projects:
                     st.write("**Top Projects:**")
                     for proj in profile.projects[:3]:
-                        st.write(f"- {proj.name}")
+                        st.write(f"- {plain(proj.name)}")
 
                 if profile.skills:
-                    st.write(f"**Skills:** {', '.join(profile.skills[:8])}")
+                    st.write(f"**Skills:** {plain(', '.join(profile.skills[:8]))}")
 
         # --- Tailored resume variant for this job (Phase 5) --- #
         if st.session_state.cv_profile:
@@ -2447,7 +2455,7 @@ def page_draft_studio():
                     except FabricationError as exc:
                         # Its message names the unsupported claim to check.
                         st.session_state.cover = None
-                        st.error(f"This letter was discarded. {exc} Try again.")
+                        st.error(f"This letter was discarded. {plain(exc)} Try again.")
                     except Exception as exc:
                         _log_failure("Drafting a cover letter", exc)
                         st.session_state.cover = None
@@ -2469,7 +2477,7 @@ def page_draft_studio():
                 if cover["gaps"]:
                     st.warning(
                         "Asked for but not evidenced in your CV - address "
-                        "honestly: " + ", ".join(cover["gaps"][:6])
+                        "honestly: " + plain(", ".join(cover["gaps"][:6]))
                     )
                 st.download_button(
                     "Download cover letter",
@@ -2490,7 +2498,7 @@ def page_draft_studio():
                 "standard behavioral prompts."
             )
             for q in questions:
-                st.write(f"- {q}")
+                st.write(f"- {plain(q)}")
             st.download_button(
                 "Download prep list",
                 data="\n".join(f"- {q}" for q in questions),
@@ -2667,7 +2675,7 @@ def page_draft_studio():
             if quality.issues:
                 with st.expander("Issues to Fix"):
                     for issue in quality.issues:
-                        st.write(issue)
+                        st.write(plain(issue))
 
             st.divider()
 
@@ -2920,7 +2928,8 @@ def page_export():
         st.error("The digest could not be built. Check database access.")
 
     if digest_md:
-        st.markdown(digest_md)
+        # As source: the titles come from postings, and this is what gets sent.
+        st.code(digest_md, language=None, wrap_lines=True)
         dcol1, dcol2 = st.columns(2)
         with dcol1:
             st.download_button(
@@ -3025,7 +3034,7 @@ def _render_followups():
     for card in due:
         app_id = card["application_id"]
         with st.container(border=True):
-            st.markdown(f"**{card['title']}** — {card['company']}")
+            st.markdown(f"**{plain(card['title'])}** — {plain(card['company'])}")
             bits = [_due_label(card)]
             if card.get("days_since_applied") is not None:
                 bits.append(f"applied {card['days_since_applied']}d ago")
@@ -3240,10 +3249,10 @@ def _render_job_matches() -> None:
             score = f"{job['score']:.0f}%"
         else:
             score = "needs re-score" if outdated else "unscored"
-        with st.expander(f"[{score}] {job['title']} - {job['company']}"):
+        with st.expander(f"[{score}] {plain(job['title'])} - {plain(job['company'])}"):
             facts = job_chips(job)
             if facts:
-                st.write(" · ".join(facts))
+                st.write(plain(" · ".join(facts)))
             if job.get("source"):
                 st.caption(f"Source: {facade.provider_label(job['source'])}")
             if job.get("attribution"):
@@ -3258,9 +3267,9 @@ def _render_job_matches() -> None:
             if job["match_note"]:
                 st.caption(job["match_note"])
             if job["matched"]:
-                st.success("Matched: " + ", ".join(job["matched"][:12]))
+                st.success("Matched: " + plain(", ".join(job["matched"][:12])))
             if job["missing"]:
-                st.warning("Missing: " + ", ".join(job["missing"][:12]))
+                st.warning("Missing: " + plain(", ".join(job["missing"][:12])))
             _render_apply_target(job["id"], "View posting")
             st.button(
                 "Add to pipeline",
@@ -3402,8 +3411,8 @@ def page_pipeline():
             st.markdown(f"**{status.title()}** ({len(cards)})")
             for card in cards:
                 flag = " ⚠️" if card.get("overdue") else ""
-                st.caption(f"{card['title']}{flag}")
-                st.caption(f"_{card['company']}_")
+                st.caption(f"{plain(card['title'])}{flag}")
+                st.caption(f"_{plain(card['company'])}_")
                 if status in next_status:
                     st.button(
                         f"Move to {next_status[status].title()}",
@@ -3417,7 +3426,7 @@ def page_pipeline():
     if withdrawn:
         with st.expander(f"Withdrawn ({len(withdrawn)})"):
             for card in withdrawn:
-                st.write(f"{card['title']} — {card['company']}")
+                st.write(plain(f"{card['title']} — {card['company']}"))
 
     _render_application_detail(board, statuses)
 
@@ -3519,7 +3528,9 @@ def _render_application_detail(board: dict, statuses: list):
         ]
         if waiting:
             st.warning(
-                "Notes are not saved for: " + ", ".join(waiting) + ". Choose that "
+                "Notes are not saved for: "
+                + plain(", ".join(waiting))
+                + ". Choose that "
                 "application above to save them again."
             )
 

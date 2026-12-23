@@ -204,7 +204,9 @@ def test_digest_no_channel_succeeds_without_delivery(
         send_digest.httpx, "Client", lambda: pytest.fail("delivery attempted")
     )
     assert send_digest.main([]) == 0
-    assert "No delivery channel configured" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "No delivery channel configured" in captured.err
+    assert captured.out == ""  # only --dry-run prints the jobs
 
 
 def test_digest_database_error_hides_connection_details(

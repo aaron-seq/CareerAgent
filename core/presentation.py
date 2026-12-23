@@ -48,7 +48,9 @@ def format_salary(
 
     if minimum and maximum and maximum != minimum:
         return f"{prefix}{money(minimum)}–{money(maximum)}"
-    return f"{prefix}{money(minimum or maximum or 0)}"
+    if not maximum:
+        return f"from {prefix}{money(minimum or 0)}"
+    return f"{'' if minimum else 'up to '}{prefix}{money(maximum)}"
 
 
 def format_relative_date(
@@ -181,6 +183,15 @@ def application_details_problem(errors: Iterable[Mapping[str, Any]]) -> str:
         label = _DETAIL_LABELS.get(path, "Application details")
         problems.append(f"{label}: {_detail_advice(error)}.")
     return " ".join(dict.fromkeys(problems))
+
+
+def plain(text: object) -> str:
+    """``text`` on one line, for Streamlit elements that render Markdown.
+
+    Postings, contacts and model replies are shown as written: "C* [Berlin]"
+    keeps its characters, and nothing in them becomes formatting or an image.
+    """
+    return re.sub(r"([\\`*_\[\]<>$~|])", r"\\\1", " ".join(str(text or "").split()))
 
 
 def link_problem(url: str) -> str | None:

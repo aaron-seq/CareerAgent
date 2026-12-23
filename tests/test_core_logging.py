@@ -102,7 +102,9 @@ class TestCVParserLogging:
         assert len(records) == 2
         assert "pdfplumber" in records[0].getMessage()
         assert "pypdf" in records[1].getMessage()
-        assert all(r.exc_info for r in records)
+        # The type only: a PDF library's message can quote the CV.
+        assert all("RuntimeError" in r.getMessage() for r in records)
+        assert not any(r.exc_info for r in records)
         _assert_no_pii(caplog)
 
     @patch("core.cv_parser.pdfplumber.open", side_effect=RuntimeError("no annots"))
@@ -114,7 +116,7 @@ class TestCVParserLogging:
         records = _warnings(caplog, "core.cv_parser")
         assert len(records) == 1
         assert "hyperlink" in records[0].getMessage()
-        assert records[0].exc_info
+        assert "RuntimeError" in records[0].getMessage()
 
 
 class TestContactFinderLogging:
@@ -153,7 +155,7 @@ class TestJobFinderLogging:
         assert len(records) == 1
         assert records[0].exc_info
 
-    @patch("core.job_finder.requests.get", side_effect=RuntimeError("timeout"))
+    @patch("core.job_finder.PoliteFetcher.get", side_effect=RuntimeError("timeout"))
     def test_failed_job_fetch_is_logged_with_url(self, _get, caplog):
         caplog.set_level(logging.DEBUG, logger="core.job_finder")
         url = "https://jobs.example.com/123"
@@ -175,7 +177,7 @@ class TestJobFinderLogging:
             "?email=jordan%40example.com&token=s3cr3t#ref=abc"
         )
         with patch(
-            "core.job_finder.requests.get",
+            "core.job_finder.PoliteFetcher.get",
             side_effect=ConnectionError(f"Max retries exceeded with url: {url}"),
         ):
             assert JobFinder(Mock()).fetch_job_details(url) is None

@@ -160,7 +160,7 @@ def test_the_digest_quotes_only_scores_of_the_active_cv(temp_db, tmp_path, cv, q
     facade.persist_manual_job(_job())
     facade.refresh_matches(PYTHON_CV)
     app = _app(tmp_path, "export", cv_profile=cv)
-    text = " ".join(item.value for item in app.markdown)
+    text = " ".join(item.value for item in app.code)
     assert "Engineer" in text
     assert ("% match" in text) is quoted
 
@@ -405,7 +405,7 @@ def _job_with_facts(company=None, **facts):
     "facts,shown",
     [
         ({"salary_min": 90000, "salary_max": 110000}, "£90k–110k"),
-        ({"salary_min": None, "salary_max": 110000}, "£110k"),
+        ({"salary_min": None, "salary_max": 110000}, "up to £110k"),
     ],
 )
 def test_a_job_card_shows_the_whole_salary(temp_db, tmp_path, facts, shown):

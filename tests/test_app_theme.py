@@ -35,3 +35,11 @@ def test_captions_are_not_faded_below_that_contrast():
 
 def test_a_local_app_offers_no_deploy_button():
     assert CONFIG["client"]["toolbarMode"] == "viewer"
+
+
+def test_streamlit_does_not_report_usage():
+    assert CONFIG["browser"]["gatherUsageStats"] is False
+
+
+def test_only_this_computer_can_open_the_app():
+    assert CONFIG["server"]["address"] == "localhost"

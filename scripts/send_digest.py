@@ -3,7 +3,7 @@ Build (and optionally send) a job digest from the database.
 
 Run locally or from the scheduled GitHub Action (see
 .github/workflows/digest.yml). With ``--dry-run`` it prints the Markdown digest
-and sends nothing -- safe for CI. To deliver, set the relevant env vars:
+and sends nothing. To deliver, set the relevant env vars:
 
     TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   -> Telegram
     DISCORD_WEBHOOK_URL                    -> Discord
@@ -64,10 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    markdown = digest.to_markdown()
-    print(markdown)
-
     if args.dry_run:
+        print(digest.to_markdown())
         return 0
 
     channels: list[tuple[str, TelegramEmitter | DiscordEmitter]] = []

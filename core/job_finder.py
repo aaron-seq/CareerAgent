@@ -6,10 +6,10 @@ Finds job postings from web search results
 import logging
 import time
 
-import requests
 from bs4 import BeautifulSoup
 from duckduckgo_search import DDGS
 
+from .fetching import PoliteFetcher, RobotsDisallowed
 from .llm import LLMError, LocalLLMClient
 from .logging_config import safe_url
 from .models import JobPosting, SearchQuery
@@ -24,6 +24,7 @@ class JobFinder:
     def __init__(self, llm_client: LocalLLMClient):
         self.llm = llm_client
         self.ddgs = DDGS()
+        self.fetcher = PoliteFetcher()
 
     def search_jobs(self, query: SearchQuery) -> list[JobPosting]:
         """Search for jobs using DuckDuckGo"""
@@ -141,16 +142,12 @@ class JobFinder:
     def fetch_job_details(self, job_url: str) -> JobPosting | None:
         """Fetch and parse full job posting from URL.
 
-        Returns None when the page cannot be fetched or yields no posting, and
-        raises LLMError when the model or its provider failed.
+        Returns None when the page cannot be fetched or yields no posting.
+        Raises RobotsDisallowed when the site asks automated tools to stay out,
+        and LLMError when the model or its provider failed.
         """
         try:
-            # Fetch page content
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
-            response = requests.get(job_url, headers=headers, timeout=10)
-            response.raise_for_status()
+            response = self.fetcher.get(job_url)
 
             # Parse HTML
             soup = BeautifulSoup(response.text, "html.parser")
@@ -173,8 +170,8 @@ class JobFinder:
 
             return JobPosting(**job_data)
 
-        except LLMError:
-            raise  # the page was read; the message says how to fix the provider
+        except (LLMError, RobotsDisallowed):
+            raise  # both have their own next step for the person
         except Exception as e:
             # No exc_info: HTTP library errors embed the full URL, query included.
             logger.warning(

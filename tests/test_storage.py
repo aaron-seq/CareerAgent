@@ -388,3 +388,11 @@ class TestLocalStorage:
         assert apps == [{"status": "offer"}]
         assert "pipeline/applications.json" in manifest
         assert "README.txt" in names
+
+
+def test_export_leaves_out_a_sign_in_token_kept_in_the_data_folder(tmp_path):
+    """Exports are meant to be shared; a token opens the person's mailbox."""
+    token = tmp_path / "token.json"
+    token.write_text(json.dumps({"refresh_token": "synthetic", "client_id": "x"}))
+    with ZipFile(LocalStorage(str(tmp_path)).create_export_zip()) as archive:
+        assert archive.namelist() == ["README.txt"]
