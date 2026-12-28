@@ -45,7 +45,7 @@ httpx>=0.28.1,<1.0.0
 rapidfuzz>=3.6.0,<4.0.0
 numpy>=1.26.0,<3.0.0
 python-dateutil>=2.9.0.post0,<3.0.0
-fpdf2>=2.7.0,<3.0.0
+fpdf2>=2.9.0,<3.0.0
 
 # Optional, heavy: semantic embeddings. The app falls back to a no-download
 # hashing embedder when this is absent (see core/matching/embeddings.py).
