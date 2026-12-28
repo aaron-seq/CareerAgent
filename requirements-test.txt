@@ -2,7 +2,7 @@
 pytest==9.0.3
 pytest-cov==7.1.0
 pytest-mock==3.12.0
-pytest-asyncio==1.4.0
+pytest-asyncio==1.5.0
 
 # HTTP mocking for API-adapter tests (no live network in CI)
 respx==0.23.1
